@@ -1,0 +1,392 @@
+/**
+ * Built-in Project Presets & Schema Helpers (Zero DOM dependencies).
+ */
+
+import { DEFAULT_CONFIG } from './config.js';
+
+export function cloneProject(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+export const MY_LOFT_STARTER = {
+  id: 'my-loft-starter',
+  name: 'My Loft Starter (4.8m × 3.6m + Skylight & Struts)',
+  version: 1,
+  loft: {
+    widthX: 6000,
+    lengthY: 6400,
+    roofProfile: 'gable',
+    ridgeAxis: 'y',
+    ridgePos: 3000,
+    pitchDeg: 38,
+    eavesHeight: 400,
+    eavesVentMargin: 450,
+    insulationDepthAboveJoist: 250,
+  },
+  joists: {
+    mode: 'regular',
+    spacing: 600,
+    width: 47,
+    depth: 100,
+    startOffset: 0,
+    custom: [],
+  },
+  system: {
+    supportPreset: 'standard',
+    supportHeight: 279,
+    boardType: 'superior_p4',
+    alignLengthToBoardModule: true,
+    boardEdgeMode: 'whole-boards',
+    screwsPerBoard: 4,
+    safetyKerbEnabled: true,
+    safetyKerbHeight: 120,
+    diagonalNotchClearanceMm: 10,
+    lowHeadroomMm: 1200,
+    includeBoardsInBOM: true,
+    includeSpares: false,
+    spareSupports: 2,
+    spareBoards: 1,
+    humanHeightMm: 1820,
+    prices: { ...DEFAULT_CONFIG.prices },
+  },
+  grid: {
+    gridOffsetX: 0,
+    gridOffsetY: 0,
+    boardOffsetX: 0,
+    rowOverridesY: {},
+  },
+  deckZones: [
+    {
+      id: 'deck-main',
+      name: 'Main Storage Deck',
+      type: 'rect',
+      x: 1200,
+      y: 800,
+      w: 3600,
+      h: 4800,
+      enabled: true,
+    },
+  ],
+  exclusionZones: [],
+  heavyTrafficZones: [],
+  diagonals: [
+    {
+      id: 'strut-1',
+      name: 'West Purlin Strut',
+      mode: 'single',
+      x1: 1800,
+      y1: 2320,
+      z1: 0,
+      x2: 1450,
+      y2: 2320,
+      z2: 1250,
+      width: 47,
+      depth: 75,
+      gangNailRadius: 0,
+      enabled: true,
+    },
+    {
+      id: 'strut-2',
+      name: 'North-West Strut',
+      mode: 'single',
+      x1: 2400,
+      y1: 4160,
+      z1: 0,
+      x2: 1900,
+      y2: 4160,
+      z2: 1350,
+      width: 47,
+      depth: 75,
+      gangNailRadius: 0,
+      enabled: true,
+    },
+  ],
+  skylight: {
+    enabled: true,
+    laylight: {
+      enabled: true,
+      x: 4860,
+      y: 2100,
+      w: 750,
+      h: 1150,
+      trimmerWidth: 47,
+    },
+    roofPane: {
+      x: 2250,
+      y: 2150,
+      w: 820,
+      h: 1050,
+    },
+  },
+  hatch: {
+    enabled: true,
+    x: 2445,
+    y: 120,
+    w: 510,
+    h: 640,
+    hingeEdge: 'top',
+    ladderStowageLength: 1100,
+    trimmerWidth: 47,
+  },
+  services: [
+    {
+      id: 'svc-pipe-1',
+      type: 'pipe',
+      label: 'Heating Flow/Return Pipes',
+      x1: 1200,
+      y1: 2950,
+      x2: 4800,
+      y2: 2950,
+      radius: 30,
+      enabled: true,
+    },
+    {
+      id: 'svc-dl-1',
+      type: 'downlighter',
+      label: 'Landing Downlighter (needs hood)',
+      x: 2100,
+      y: 1100,
+      radius: 75,
+      enabled: true,
+    },
+  ],
+  sectionLine: {
+    axis: 'y',
+    pos: 2675,
+  },
+};
+
+export const CLEAN_BASELINE_48X36 = {
+  id: 'clean-baseline-48x36',
+  name: 'Clean Baseline 4.8m × 3.6m (Configurator Parity)',
+  version: 1,
+  loft: {
+    widthX: 4800,
+    lengthY: 6000,
+    roofProfile: 'gable',
+    ridgeAxis: 'y',
+    ridgePos: 2400,
+    pitchDeg: 40,
+    eavesHeight: 900,
+    eavesVentMargin: 400,
+    insulationDepthAboveJoist: 250,
+  },
+  joists: {
+    mode: 'regular',
+    spacing: 600,
+    width: 47,
+    depth: 100,
+    startOffset: 0,
+    custom: [],
+  },
+  system: {
+    supportPreset: 'standard',
+    supportHeight: 279,
+    boardType: 'superior_p4',
+    alignLengthToBoardModule: true,
+    boardEdgeMode: 'whole-boards',
+    screwsPerBoard: 4,
+    safetyKerbEnabled: true,
+    safetyKerbHeight: 120,
+    diagonalNotchClearanceMm: 10,
+    lowHeadroomMm: 1200,
+    includeBoardsInBOM: true,
+    includeSpares: false,
+    spareSupports: 2,
+    spareBoards: 1,
+    humanHeightMm: 1820,
+    prices: { ...DEFAULT_CONFIG.prices },
+  },
+  grid: {
+    gridOffsetX: 0,
+    gridOffsetY: 0,
+    boardOffsetX: 0,
+    rowOverridesY: {},
+  },
+  deckZones: [
+    {
+      id: 'deck-baseline',
+      name: '4.8m × 3.6m Deck',
+      type: 'rect',
+      x: 600,
+      y: 600,
+      w: 3600,
+      h: 4800,
+      enabled: true,
+    },
+  ],
+  exclusionZones: [],
+  heavyTrafficZones: [],
+  diagonals: [],
+  skylight: {
+    enabled: false,
+    laylight: { enabled: false, x: 0, y: 0, w: 600, h: 600, trimmerWidth: 47 },
+    roofPane: { x: 0, y: 0, w: 600, h: 600 },
+  },
+  hatch: {
+    enabled: false,
+    x: 2100,
+    y: 100,
+    w: 550,
+    h: 500,
+    hingeEdge: 'top',
+    ladderStowageLength: 1000,
+    trimmerWidth: 47,
+  },
+  services: [],
+  sectionLine: {
+    axis: 'y',
+    pos: 2400,
+  },
+};
+
+export const W_TRUSS_L_SHAPE = {
+  id: 'w-truss-l-shape',
+  name: 'Modern W-Truss Loft (L-Shape, Supreme P5)',
+  version: 1,
+  loft: {
+    widthX: 6000,
+    lengthY: 6600,
+    roofProfile: 'gable',
+    ridgeAxis: 'x',
+    ridgePos: 3300,
+    pitchDeg: 35,
+    eavesHeight: 200,
+    eavesVentMargin: 500,
+    insulationDepthAboveJoist: 250,
+  },
+  joists: {
+    mode: 'regular',
+    spacing: 600,
+    width: 38,
+    depth: 95,
+    startOffset: 0,
+    custom: [],
+  },
+  system: {
+    supportPreset: 'standard',
+    supportHeight: 279,
+    boardType: 'supreme_p5',
+    alignLengthToBoardModule: true,
+    boardEdgeMode: 'whole-boards',
+    screwsPerBoard: 4,
+    safetyKerbEnabled: true,
+    safetyKerbHeight: 120,
+    diagonalNotchClearanceMm: 10,
+    lowHeadroomMm: 1200,
+    includeBoardsInBOM: true,
+    includeSpares: false,
+    spareSupports: 2,
+    spareBoards: 1,
+    humanHeightMm: 1820,
+    prices: { ...DEFAULT_CONFIG.prices },
+  },
+  grid: {
+    gridOffsetX: 0,
+    gridOffsetY: 0,
+    boardOffsetX: 0,
+    rowOverridesY: {},
+  },
+  deckZones: [
+    {
+      id: 'deck-l',
+      name: 'L-Shape Deck',
+      type: 'poly',
+      points: [
+        { x: 600, y: 1500 },
+        { x: 5400, y: 1500 },
+        { x: 5400, y: 3300 },
+        { x: 3000, y: 3300 },
+        { x: 3000, y: 5100 },
+        { x: 600, y: 5100 },
+      ],
+      enabled: true,
+    },
+  ],
+  exclusionZones: [],
+  heavyTrafficZones: [
+    { id: 'ht-walkway', name: 'Central Walkway', x: 1800, y: 1500, w: 1200, h: 3600, enabled: true },
+  ],
+  diagonals: [
+    {
+      id: 'truss-fink',
+      name: 'Fink Truss Webs',
+      mode: 'truss-array',
+      startJoistIndex: 1,
+      endJoistIndex: 9,
+      joistStep: 1,
+      mirrorY: true,
+      legs: [
+        { dx1: 0, y1: 1800, z1: 0, dx2: 0, y2: 1100, z2: 1050 },
+        { dx1: 0, y1: 1800, z1: 0, dx2: 0, y2: 3300, z2: 2200 },
+      ],
+      width: 38,
+      depth: 75,
+      gangNailRadius: 45,
+      enabled: true,
+    },
+  ],
+  skylight: {
+    enabled: false,
+    laylight: { enabled: false, x: 0, y: 0, w: 600, h: 600, trimmerWidth: 47 },
+    roofPane: { x: 0, y: 0, w: 600, h: 600 },
+  },
+  hatch: {
+    enabled: true,
+    x: 2445,
+    y: 800,
+    w: 510,
+    h: 660,
+    hingeEdge: 'top',
+    ladderStowageLength: 1000,
+    trimmerWidth: 47,
+  },
+  services: [],
+  sectionLine: {
+    axis: 'x',
+    pos: 2400,
+  },
+};
+
+export const PRESETS = {
+  'my-loft-starter': MY_LOFT_STARTER,
+  'clean-baseline-48x36': CLEAN_BASELINE_48X36,
+  'w-truss-l-shape': W_TRUSS_L_SHAPE,
+};
+
+export function getPreset(id) {
+  return cloneProject(PRESETS[id] || MY_LOFT_STARTER);
+}
+
+/**
+ * Normalizes and validates an imported project JSON object.
+ */
+export function sanitizeProject(raw) {
+  const base = cloneProject(MY_LOFT_STARTER);
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    ...base,
+    ...raw,
+    loft: { ...base.loft, ...(raw.loft || {}) },
+    joists: { ...base.joists, ...(raw.joists || {}) },
+    system: {
+      ...base.system,
+      ...(raw.system || {}),
+      prices: { ...base.system.prices, ...(raw.system?.prices || {}) },
+    },
+    grid: { ...base.grid, ...(raw.grid || {}) },
+    deckZones: Array.isArray(raw.deckZones) ? raw.deckZones : base.deckZones,
+    exclusionZones: Array.isArray(raw.exclusionZones) ? raw.exclusionZones : [],
+    heavyTrafficZones: Array.isArray(raw.heavyTrafficZones) ? raw.heavyTrafficZones : [],
+    diagonals: Array.isArray(raw.diagonals) ? raw.diagonals : [],
+    skylight: {
+      ...base.skylight,
+      ...(raw.skylight || {}),
+      laylight: { ...base.skylight.laylight, ...(raw.skylight?.laylight || {}) },
+      roofPane: { ...base.skylight.roofPane, ...(raw.skylight?.roofPane || {}) },
+    },
+    hatch: { ...base.hatch, ...(raw.hatch || {}) },
+    services: Array.isArray(raw.services) ? raw.services : [],
+    sectionLine: { ...base.sectionLine, ...(raw.sectionLine || {}) },
+  };
+}

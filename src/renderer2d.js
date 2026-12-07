@@ -1,0 +1,1262 @@
+/**
+ * Interactive 2D Architectural CAD Canvas Renderer.
+ * Coordinate mapping: world X -> right, world Y -> UP (screen Y flipped).
+ */
+
+import { evaluateRoofHeight } from './engine.js';
+import { clamp, polygonCentroid } from './geometry.js';
+
+export const DEFAULT_LAYERS = {
+  joists: true,
+  eaves: true,
+  diagonals: true,
+  skylight: true,
+  supports: true,
+  beams: true,
+  boards: true,
+  kerbs: true,
+  headroom: true,
+  hatch: true,
+  services: true,
+  dimensions: true,
+  sectionLine: true,
+};
+
+export class PlanRenderer2D {
+  constructor(canvas, callbacks = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.callbacks = callbacks;
+
+    this.scale = 0.11; // px per mm
+    this.offsetX = 80;
+    this.offsetY = 520;
+    this.unit = 'mm'; // 'mm' | 'm'
+    this.tool = 'select'; // 'select' | 'pan' | 'measure'
+    this.snapEnabled = true;
+    this.layers = { ...DEFAULT_LAYERS };
+
+    this.project = null;
+    this.solution = null;
+    this.handles = [];
+    this.dragState = null;
+    this.hoverHandle = null;
+    this.measureState = null; // { p1, p2 }
+    this.focusReticle = null; // { x, y, until }
+
+    this._dpr = 1;
+    this._width = 800;
+    this._height = 600;
+    this._hasFittedOnce = false;
+
+    this._bindEvents();
+    this._observeResize();
+  }
+
+  _observeResize() {
+    const parent = this.canvas.parentElement;
+    if (!parent || typeof ResizeObserver === 'undefined') return;
+    this._ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.floor(entry.contentRect.width);
+        const h = Math.floor(entry.contentRect.height);
+        if (w > 10 && h > 10 && (w !== this._width || h !== this._height)) {
+          this._resizeCanvas(w, h);
+        }
+      }
+    });
+    this._ro.observe(parent);
+    const rect = parent.getBoundingClientRect();
+    if (rect.width > 10 && rect.height > 10) {
+      this._resizeCanvas(Math.floor(rect.width), Math.floor(rect.height));
+    }
+  }
+
+  _resizeCanvas(w, h) {
+    this._dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this._width = w;
+    this._height = h;
+    this.canvas.width = Math.round(w * this._dpr);
+    this.canvas.height = Math.round(h * this._dpr);
+    if (!this._hasFittedOnce && this.project) {
+      this.fitToLoft();
+      this._hasFittedOnce = true;
+    }
+    this.render();
+  }
+
+  worldToScreen(wx, wy) {
+    return {
+      x: this.offsetX + wx * this.scale,
+      y: this.offsetY - wy * this.scale,
+    };
+  }
+
+  screenToWorld(sx, sy) {
+    return {
+      x: (sx - this.offsetX) / this.scale,
+      y: (this.offsetY - sy) / this.scale,
+    };
+  }
+
+  fitToLoft() {
+    if (!this.project) return;
+    const widthX = this.project.loft?.widthX || 6000;
+    const lengthY = this.project.loft?.lengthY || 6400;
+    const pad = 70;
+    const availW = Math.max(100, this._width - pad * 2);
+    const availH = Math.max(100, this._height - pad * 2);
+    this.scale = clamp(Math.min(availW / widthX, availH / lengthY), 0.02, 1.5);
+    this.offsetX = (this._width - widthX * this.scale) * 0.5;
+    this.offsetY = (this._height + lengthY * this.scale) * 0.5;
+    this.render();
+  }
+
+  focusPoint(wx, wy) {
+    this.offsetX = this._width * 0.5 - wx * this.scale;
+    this.offsetY = this._height * 0.5 + wy * this.scale;
+    this.focusReticle = { x: wx, y: wy, until: performance.now() + 2600 };
+    this.render();
+    const tick = () => {
+      if (!this.focusReticle) return;
+      if (performance.now() < this.focusReticle.until) {
+        this.render();
+        requestAnimationFrame(tick);
+      } else {
+        this.focusReticle = null;
+        this.render();
+      }
+    };
+    requestAnimationFrame(tick);
+  }
+
+  setData(project, solution) {
+    const isFirst = !this.project;
+    this.project = project;
+    this.solution = solution;
+    this._rebuildHandles();
+    if (isFirst || !this._hasFittedOnce) {
+      this.fitToLoft();
+      this._hasFittedOnce = true;
+    } else {
+      this.render();
+    }
+  }
+
+  fmtLen(mm) {
+    if (this.unit === 'm') return `${(mm / 1000).toFixed(2)} m`;
+    return `${Math.round(mm)} mm`;
+  }
+
+  _snapPoint(wx, wy, bypassSnap = false) {
+    if (!this.snapEnabled || bypassSnap) {
+      return { x: Math.round(wx), y: Math.round(wy), snappedJoist: false };
+    }
+    let sx = Math.round(wx / 50) * 50;
+    const sy = Math.round(wy / 50) * 50;
+    let snappedJoist = false;
+    if (this.solution?.joists) {
+      let bestJ = null;
+      let bestD = 35;
+      for (const j of this.solution.joists) {
+        const d = Math.abs(wx - j.x);
+        if (d < bestD) {
+          bestD = d;
+          bestJ = j;
+        }
+      }
+      if (bestJ) {
+        sx = bestJ.x;
+        snappedJoist = true;
+      }
+    }
+    return { x: sx, y: sy, snappedJoist };
+  }
+
+  _rebuildHandles() {
+    this.handles = [];
+    if (!this.project) return;
+    const p = this.project;
+
+    // Section line handle
+    if (this.layers.sectionLine && p.sectionLine) {
+      const axis = p.sectionLine.axis || 'y';
+      const pos = p.sectionLine.pos ?? 2400;
+      const hx = axis === 'x' ? pos : (p.loft?.widthX || 6000) * 0.5;
+      const hy = axis === 'y' ? pos : (p.loft?.lengthY || 6400) * 0.5;
+      this.handles.push({
+        id: 'sectionLine',
+        kind: 'sectionLine',
+        x: hx,
+        y: hy,
+        label: `Section ${axis.toUpperCase()}`,
+      });
+    }
+
+    // Deck zone handles (rect move + BR/TR resize, or polygon vertices)
+    for (const z of p.deckZones || []) {
+      if (z.enabled === false) continue;
+      if (Array.isArray(z.points) && z.points.length >= 3) {
+        z.points.forEach((pt, idx) => {
+          this.handles.push({
+            id: `deck-${z.id}-pt-${idx}`,
+            kind: 'deckVertex',
+            zoneId: z.id,
+            vertexIdx: idx,
+            x: pt.x,
+            y: pt.y,
+            label: `${z.name || z.id} V${idx + 1}`,
+          });
+        });
+      } else {
+        this.handles.push({
+          id: `deck-${z.id}-move`,
+          kind: 'deckMove',
+          zoneId: z.id,
+          x: z.x + z.w * 0.5,
+          y: z.y + z.h * 0.5,
+          label: `Move ${z.name || 'Deck'}`,
+        });
+        this.handles.push({
+          id: `deck-${z.id}-resize`,
+          kind: 'deckResize',
+          zoneId: z.id,
+          x: z.x + z.w,
+          y: z.y + z.h,
+          label: `Resize ${z.name || 'Deck'}`,
+        });
+      }
+    }
+
+    // Diagonal struts (single mode)
+    if (this.layers.diagonals) {
+      for (const d of p.diagonals || []) {
+        if (d.enabled === false || d.mode === 'truss-array') continue;
+        this.handles.push({
+          id: `diag-${d.id}-p1`,
+          kind: 'diagP1',
+          diagId: d.id,
+          x: d.x1,
+          y: d.y1,
+          label: `${d.name} Base`,
+        });
+        this.handles.push({
+          id: `diag-${d.id}-p2`,
+          kind: 'diagP2',
+          diagId: d.id,
+          x: d.x2,
+          y: d.y2,
+          label: `${d.name} Top`,
+        });
+      }
+    }
+
+    // Skylight panes
+    if (this.layers.skylight && p.skylight?.enabled !== false) {
+      const lay = p.skylight.laylight;
+      if (lay && lay.enabled !== false) {
+        this.handles.push({
+          id: 'laylight-move',
+          kind: 'laylightMove',
+          x: lay.x + lay.w * 0.5,
+          y: lay.y + lay.h * 0.5,
+          label: 'Move Laylight',
+        });
+      }
+      const roof = p.skylight.roofPane;
+      if (roof) {
+        this.handles.push({
+          id: 'roofPane-move',
+          kind: 'roofPaneMove',
+          x: roof.x + roof.w * 0.5,
+          y: roof.y + roof.h * 0.5,
+          label: 'Move Roof Skylight',
+        });
+      }
+    }
+
+    // Loft Hatch
+    if (this.layers.hatch && p.hatch?.enabled !== false) {
+      this.handles.push({
+        id: 'hatch-move',
+        kind: 'hatchMove',
+        x: p.hatch.x + p.hatch.w * 0.5,
+        y: p.hatch.y + p.hatch.h * 0.5,
+        label: 'Move Hatch',
+      });
+    }
+  }
+
+  _hitHandle(sx, sy) {
+    let best = null;
+    let bestDist = 13;
+    for (const h of this.handles) {
+      const p = this.worldToScreen(h.x, h.y);
+      const d = Math.hypot(sx - p.x, sy - p.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  _bindEvents() {
+    const getPos = (ev) => {
+      const r = this.canvas.getBoundingClientRect();
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    };
+
+    this.canvas.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const pos = getPos(ev);
+      const before = this.screenToWorld(pos.x, pos.y);
+      const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+      this.scale = clamp(this.scale * factor, 0.02, 2.0);
+      this.offsetX = pos.x - before.x * this.scale;
+      this.offsetY = pos.y + before.y * this.scale;
+      this.render();
+    }, { passive: false });
+
+    this.canvas.addEventListener('pointerdown', (ev) => {
+      const pos = getPos(ev);
+      const world = this.screenToWorld(pos.x, pos.y);
+      this.canvas.setPointerCapture(ev.pointerId);
+
+      if (ev.button === 1 || this.tool === 'pan') {
+        this.dragState = {
+          type: 'pan',
+          startSX: pos.x,
+          startSY: pos.y,
+          origOX: this.offsetX,
+          origOY: this.offsetY,
+        };
+        return;
+      }
+
+      if (this.tool === 'measure') {
+        if (!this.measureState || this.measureState.locked) {
+          const snapped = this._snapPoint(world.x, world.y, ev.shiftKey);
+          this.measureState = { p1: snapped, p2: snapped, locked: false };
+        } else {
+          const snapped = this._snapPoint(world.x, world.y, ev.shiftKey);
+          this.measureState.p2 = snapped;
+          this.measureState.locked = true;
+        }
+        this.render();
+        return;
+      }
+
+      const hit = this._hitHandle(pos.x, pos.y);
+      if (hit) {
+        this.dragState = {
+          type: 'handle',
+          handle: hit,
+          startWX: world.x,
+          startWY: world.y,
+          origX: hit.x,
+          origY: hit.y,
+        };
+        this.callbacks.onDragStart?.();
+      } else {
+        this.dragState = {
+          type: 'pan',
+          startSX: pos.x,
+          startSY: pos.y,
+          origOX: this.offsetX,
+          origOY: this.offsetY,
+        };
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (ev) => {
+      const pos = getPos(ev);
+      const world = this.screenToWorld(pos.x, pos.y);
+
+      if (this.project) {
+        const zRoof = evaluateRoofHeight(this.project.loft, world.x, world.y);
+        const deckTop = this.solution?.deckTop ?? 297;
+        this.callbacks.onHover?.({
+          x: world.x,
+          y: world.y,
+          zRoof,
+          clearHeadroom: zRoof - deckTop,
+        });
+      }
+
+      if (this.tool === 'measure' && this.measureState && !this.measureState.locked) {
+        this.measureState.p2 = this._snapPoint(world.x, world.y, ev.shiftKey);
+        this.render();
+        return;
+      }
+
+      if (!this.dragState) {
+        const hit = this.tool === 'select' ? this._hitHandle(pos.x, pos.y) : null;
+        if (hit !== this.hoverHandle) {
+          this.hoverHandle = hit;
+          this.canvas.style.cursor = hit ? 'grab' : this.tool === 'pan' ? 'grab' : 'crosshair';
+          this.render();
+        }
+        return;
+      }
+
+      if (this.dragState.type === 'pan') {
+        this.offsetX = this.dragState.origOX + (pos.x - this.dragState.startSX);
+        this.offsetY = this.dragState.origOY + (pos.y - this.dragState.startSY);
+        this.render();
+        return;
+      }
+
+      if (this.dragState.type === 'handle') {
+        this.canvas.style.cursor = 'grabbing';
+        const dx = world.x - this.dragState.startWX;
+        const dy = world.y - this.dragState.startWY;
+        const target = this._snapPoint(this.dragState.origX + dx, this.dragState.origY + dy, ev.shiftKey);
+        this.callbacks.onHandleDrag?.(this.dragState.handle, target.x, target.y);
+      }
+    });
+
+    this.canvas.addEventListener('pointerup', (ev) => {
+      if (this.dragState?.type === 'handle') {
+        this.callbacks.onDragEnd?.();
+      }
+      this.dragState = null;
+      try {
+        this.canvas.releasePointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  render() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const w = this._width;
+    const h = this._height;
+
+    ctx.save();
+    ctx.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#fafbfd';
+    ctx.fillRect(0, 0, w, h);
+
+    if (!this.project || !this.solution) {
+      ctx.restore();
+      return;
+    }
+
+    const p = this.project;
+    const sol = this.solution;
+    const widthX = p.loft?.widthX || 6000;
+    const lengthY = p.loft?.lengthY || 6400;
+
+    // 1. Subtle drafting background grid (500 mm)
+    this._drawGrid(ctx, widthX, lengthY);
+
+    // 2. Loft outer walls
+    const bl = this.worldToScreen(0, 0);
+    const tr = this.worldToScreen(widthX, lengthY);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(bl.x, tr.y, tr.x - bl.x, bl.y - tr.y);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bl.x, tr.y, tr.x - bl.x, bl.y - tr.y);
+
+    // 3. Eaves Ventilation Exclusion Strips
+    if (this.layers.eaves) {
+      for (const er of sol.eavesRects || []) {
+        this._fillHatchRect(ctx, er, 'rgba(59, 130, 246, 0.08)', '#60a5fa', 10);
+      }
+    }
+
+    // 4. Ceiling Joists & Trimmers
+    if (this.layers.joists) {
+      this._drawJoists(ctx, sol);
+    }
+
+    // 5. Heavy Traffic Zones (subtle tint)
+    for (const hz of p.heavyTrafficZones || []) {
+      if (hz.enabled === false) continue;
+      const a = this.worldToScreen(hz.x, hz.y + hz.h);
+      const b = this.worldToScreen(hz.x + hz.w, hz.y);
+      ctx.fillStyle = 'rgba(13, 148, 136, 0.06)';
+      ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+      ctx.strokeStyle = 'rgba(13, 148, 136, 0.45)';
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+      ctx.setLineDash([]);
+    }
+
+    // 6. Loft Boards (underlayed beneath beam/support overlays or semi-transparent so structure shows!)
+    if (this.layers.boards) {
+      this._drawBoards(ctx, sol);
+    }
+
+    // 7. Cross-Beams
+    if (this.layers.beams) {
+      this._drawBeams(ctx, sol);
+    }
+
+    // 8. Tri-Supports & Uni-Supports
+    if (this.layers.supports) {
+      this._drawSupports(ctx, sol);
+    }
+
+    // 9. Safety Kerbs
+    if (this.layers.kerbs) {
+      this._drawKerbs(ctx, sol);
+    }
+
+    // 10. Diagonal Roof Struts (Z=0 dashed vs Z=deckTop solid + notch outline)
+    if (this.layers.diagonals) {
+      this._drawDiagonals(ctx, sol);
+    }
+
+    // 11. Loft Hatch & Ladder Stowage
+    if (this.layers.hatch && p.hatch?.enabled !== false) {
+      this._drawHatch(ctx, p.hatch);
+    }
+
+    // 12. Services
+    if (this.layers.services) {
+      this._drawServices(ctx, p.services || []);
+    }
+
+    // 13. Unboxed Skylight (Ceiling Laylight, Roof Pane, Daylight Frustum Slice & Clipped Area)
+    if (this.layers.skylight && p.skylight?.enabled !== false) {
+      this._drawSkylight(ctx, p.skylight, sol);
+    }
+
+    // 14. Headroom Contours
+    if (this.layers.headroom) {
+      this._drawHeadroomContours(ctx, sol.headroomContours);
+    }
+
+    // 15. Live Section Line
+    if (this.layers.sectionLine && p.sectionLine) {
+      this._drawSectionLine(ctx, p.sectionLine, widthX, lengthY);
+    }
+
+    // 16. Dimensions
+    if (this.layers.dimensions) {
+      this._drawDimensions(ctx, widthX, lengthY, sol);
+    }
+
+    // 17. Interactive Handles
+    if (this.tool === 'select') {
+      this._drawHandles(ctx);
+    }
+
+    // 18. Ruler Tool Overlay
+    if (this.measureState) {
+      this._drawMeasure(ctx, this.measureState);
+    }
+
+    // 19. Diagnostic Focus Pulse Reticle
+    if (this.focusReticle) {
+      this._drawFocusReticle(ctx, this.focusReticle);
+    }
+
+    ctx.restore();
+  }
+
+  _drawGrid(ctx, widthX, lengthY) {
+    const step = 600;
+    const minW = this.screenToWorld(0, this._height);
+    const maxW = this.screenToWorld(this._width, 0);
+    const startX = Math.floor(minW.x / step) * step;
+    const endX = Math.ceil(maxW.x / step) * step;
+    const startY = Math.floor(minW.y / step) * step;
+    const endY = Math.ceil(maxW.y / step) * step;
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = startX; x <= endX; x += step) {
+      const s = this.worldToScreen(x, 0);
+      ctx.moveTo(s.x, 0);
+      ctx.lineTo(s.x, this._height);
+    }
+    for (let y = startY; y <= endY; y += step) {
+      const s = this.worldToScreen(0, y);
+      ctx.moveTo(0, s.y);
+      ctx.lineTo(this._width, s.y);
+    }
+    ctx.stroke();
+
+    // Subtle ridge line
+    const loft = this.project.loft || {};
+    if (loft.roofProfile !== 'mono-pitch') {
+      const axis = loft.ridgeAxis || 'y';
+      const rPos = loft.ridgePos ?? (axis === 'y' ? widthX * 0.5 : lengthY * 0.5);
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      if (axis === 'y') {
+        const a = this.worldToScreen(rPos, 0);
+        const b = this.worldToScreen(rPos, lengthY);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      } else {
+        const a = this.worldToScreen(0, rPos);
+        const b = this.worldToScreen(widthX, rPos);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  _fillHatchRect(ctx, rect, fill, stroke, spacing = 10) {
+    const tl = this.worldToScreen(rect.x, rect.y + rect.h);
+    const br = this.worldToScreen(rect.x + rect.w, rect.y);
+    const rw = br.x - tl.x;
+    const rh = br.y - tl.y;
+    ctx.save();
+    ctx.fillStyle = fill;
+    ctx.fillRect(tl.x, tl.y, rw, rh);
+    ctx.beginPath();
+    ctx.rect(tl.x, tl.y, rw, rh);
+    ctx.clip();
+    ctx.strokeStyle = stroke;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let d = -rh; d < rw + rh; d += spacing) {
+      ctx.moveTo(tl.x + d, tl.y);
+      ctx.lineTo(tl.x + d - rh, tl.y + rh);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawJoists(ctx, sol) {
+    for (const j of sol.joists || []) {
+      const x1 = j.x - j.width * 0.5;
+      const x2 = j.x + j.width * 0.5;
+      for (const [s0, s1] of j.spans || []) {
+        const tl = this.worldToScreen(x1, s1);
+        const br = this.worldToScreen(x2, s0);
+        ctx.fillStyle = j.isSound ? 'rgba(194, 145, 92, 0.32)' : 'rgba(220, 38, 38, 0.35)';
+        ctx.strokeStyle = j.isSound ? 'rgba(146, 98, 45, 0.65)' : '#dc2626';
+        ctx.lineWidth = 1;
+        ctx.fillRect(tl.x, tl.y, Math.max(2, br.x - tl.x), br.y - tl.y);
+        ctx.strokeRect(tl.x, tl.y, Math.max(2, br.x - tl.x), br.y - tl.y);
+      }
+      // Centreline
+      const topC = this.worldToScreen(j.x, this.project.loft?.lengthY || 6400);
+      const botC = this.worldToScreen(j.x, 0);
+      ctx.strokeStyle = 'rgba(146, 98, 45, 0.25)';
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(botC.x, botC.y);
+      ctx.lineTo(topC.x, topC.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    for (const t of sol.trimmers || []) {
+      const tl = this.worldToScreen(t.x, t.y + t.h);
+      const br = this.worldToScreen(t.x + t.w, t.y);
+      ctx.fillStyle = 'rgba(180, 125, 65, 0.45)';
+      ctx.strokeStyle = '#784e23';
+      ctx.lineWidth = 1;
+      ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+    }
+  }
+
+  _drawBoards(ctx, sol) {
+    for (const b of sol.boards || []) {
+      const tl = this.worldToScreen(b.x, b.y + b.h);
+      const br = this.worldToScreen(b.x + b.w, b.y);
+      const rw = br.x - tl.x;
+      const rh = br.y - tl.y;
+
+      // Draw board face with evenodd path cutting out any diagonal notches
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(tl.x, tl.y, rw, rh);
+      for (const n of b.notches || []) {
+        if (n.polygon.length >= 3) {
+          n.polygon.forEach((pt, idx) => {
+            const sp = this.worldToScreen(pt.x, pt.y);
+            if (idx === 0) ctx.moveTo(sp.x, sp.y);
+            else ctx.lineTo(sp.x, sp.y);
+          });
+          ctx.closePath();
+        }
+      }
+      ctx.fillStyle = b.isNotched
+        ? 'rgba(234, 179, 8, 0.28)'
+        : b.isRipped || b.isShortened
+        ? 'rgba(214, 172, 114, 0.34)'
+        : 'rgba(222, 184, 135, 0.28)';
+      ctx.fill('evenodd');
+
+      // Board perimeter
+      ctx.strokeStyle = 'rgba(138, 96, 48, 0.72)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tl.x, tl.y, rw, rh);
+
+      // Highlight notch cutout edge
+      for (const n of b.notches || []) {
+        ctx.beginPath();
+        n.polygon.forEach((pt, idx) => {
+          const sp = this.worldToScreen(pt.x, pt.y);
+          if (idx === 0) ctx.moveTo(sp.x, sp.y);
+          else ctx.lineTo(sp.x, sp.y);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+
+      // Label if wide enough on screen
+      if (rw > 26 && rh > 24) {
+        ctx.fillStyle = 'rgba(71, 52, 30, 0.75)';
+        ctx.font = '600 9.5px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(b.id, tl.x + rw * 0.5, tl.y + rh * 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  _drawBeams(ctx, sol) {
+    const bw = sol.config.crossBeam.width;
+    for (const b of sol.beams || []) {
+      const tl = this.worldToScreen(b.x1, b.y + bw * 0.5);
+      const br = this.worldToScreen(b.x2, b.y - bw * 0.5);
+      ctx.fillStyle = b.isCut ? 'rgba(217, 119, 6, 0.28)' : 'rgba(37, 99, 235, 0.22)';
+      ctx.strokeStyle = b.isCut ? '#b45309' : '#1d4ed8';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+
+      if (b.isCut && br.x - tl.x > 40) {
+        ctx.fillStyle = '#92400e';
+        ctx.font = '700 9px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${Math.round(b.length)}`, (tl.x + br.x) * 0.5, (tl.y + br.y) * 0.5);
+      }
+    }
+  }
+
+  _drawSupports(ctx, sol) {
+    for (const s of sol.supports || []) {
+      const p = this.worldToScreen(s.x, s.y);
+      if (s.type === 'tri') {
+        const hw = Math.max(4, 38 * this.scale);
+        const hl = Math.max(6, 120 * this.scale);
+        ctx.fillStyle = s.valid ? 'rgba(37, 99, 235, 0.85)' : '#dc2626';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - hl);
+        ctx.lineTo(p.x + hw, p.y + hl * 0.65);
+        ctx.lineTo(p.x - hw, p.y + hl * 0.65);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        const r = Math.max(4, 36 * this.scale);
+        ctx.fillStyle = !s.valid
+          ? '#dc2626'
+          : s.role === 'constrained-end'
+          ? '#7c3aed'
+          : '#0d9488';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+        ctx.strokeRect(p.x - r, p.y - r, r * 2, r * 2);
+      }
+    }
+  }
+
+  _drawKerbs(ctx, sol) {
+    for (const k of sol.kerbs || []) {
+      const a = this.worldToScreen(k.x1, k.y1);
+      const b = this.worldToScreen(k.x2, k.y2);
+      ctx.save();
+      ctx.strokeStyle = '#059669';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5;
+      ctx.fillStyle = '#065f46';
+      ctx.font = '700 10px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`KERB ${k.heightMm}mm`, mx + k.nx * 36, my - k.ny * 10);
+      ctx.restore();
+    }
+  }
+
+  _drawDiagonals(ctx, sol) {
+    for (const dp of sol.diagonalProjections || []) {
+      // Z = 0 floor footprint (dashed)
+      if (dp.floorFootprint.length >= 3) {
+        this._drawPoly(ctx, dp.floorFootprint, 'rgba(71, 85, 105, 0.14)', '#475569', 1.2, [4, 3]);
+      }
+
+      // Line from base center to deck center
+      if (dp.floorSlice && dp.deckSlice) {
+        const p1 = this.worldToScreen(dp.floorSlice.center.x, dp.floorSlice.center.y);
+        const p2 = this.worldToScreen(dp.deckSlice.center.x, dp.deckSlice.center.y);
+        ctx.strokeStyle = '#991b1b';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+
+      // Z = deckTop + 10mm notch zone (light halo)
+      if (dp.notchPolygon.length >= 3) {
+        this._drawPoly(ctx, dp.notchPolygon, 'rgba(220, 38, 38, 0.1)', 'rgba(220, 38, 38, 0.55)', 1, [3, 2]);
+      }
+
+      // Z = deckTop solid strut section
+      if (dp.deckFootprint.length >= 3) {
+        this._drawPoly(ctx, dp.deckFootprint, 'rgba(220, 38, 38, 0.58)', '#991b1b', 1.6, []);
+      }
+    }
+  }
+
+  _drawHatch(ctx, hatch) {
+    const tl = this.worldToScreen(hatch.x, hatch.y + hatch.h);
+    const br = this.worldToScreen(hatch.x + hatch.w, hatch.y);
+    const rw = br.x - tl.x;
+    const rh = br.y - tl.y;
+
+    const hinge = hatch.hingeEdge || 'bottom';
+    const stowLen = Math.max(0, Number(hatch.ladderStowageLength || 0));
+    if (stowLen > 10) {
+      let sx = hatch.x;
+      let sy = hatch.y;
+      let sw = hatch.w;
+      let sh = hatch.h;
+      if (hinge === 'top') {
+        sy = hatch.y + hatch.h;
+        sh = stowLen;
+      } else if (hinge === 'bottom') {
+        sy = hatch.y - stowLen;
+        sh = stowLen;
+      } else if (hinge === 'left') {
+        sx = hatch.x - stowLen;
+        sw = stowLen;
+      } else {
+        sx = hatch.x + hatch.w;
+        sw = stowLen;
+      }
+      const stl = this.worldToScreen(sx, sy + sh);
+      const sbr = this.worldToScreen(sx + sw, sy);
+      ctx.save();
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.06)';
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.48)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.fillRect(stl.x, stl.y, sbr.x - stl.x, sbr.y - stl.y);
+      ctx.strokeRect(stl.x, stl.y, sbr.x - stl.x, sbr.y - stl.y);
+      ctx.setLineDash([]);
+      if (sbr.x - stl.x > 40 && sbr.y - stl.y > 16) {
+        ctx.fillStyle = 'rgba(30, 64, 175, 0.72)';
+        ctx.font = '600 8.5px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('LADDER STOW', (stl.x + sbr.x) * 0.5, (stl.y + sbr.y) * 0.5);
+      }
+      ctx.restore();
+    }
+
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.fillRect(tl.x, tl.y, rw, rh);
+    ctx.strokeRect(tl.x, tl.y, rw, rh);
+
+    // X diagonal cross inside hatch
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(tl.x, tl.y);
+    ctx.lineTo(br.x, br.y);
+    ctx.moveTo(br.x, tl.y);
+    ctx.lineTo(tl.x, br.y);
+    ctx.stroke();
+
+    // Hinge edge indicator
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (hinge === 'top') {
+      ctx.moveTo(tl.x, tl.y);
+      ctx.lineTo(br.x, tl.y);
+    } else if (hinge === 'bottom') {
+      ctx.moveTo(tl.x, br.y);
+      ctx.lineTo(br.x, br.y);
+    } else if (hinge === 'left') {
+      ctx.moveTo(tl.x, tl.y);
+      ctx.lineTo(tl.x, br.y);
+    } else {
+      ctx.moveTo(br.x, tl.y);
+      ctx.lineTo(br.x, br.y);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('HATCH', tl.x + rw * 0.5, tl.y + rh * 0.5);
+  }
+
+  _drawServices(ctx, services) {
+    for (const s of services) {
+      if (s.enabled === false) continue;
+      if (s.type === 'pipe' || s.type === 'cable') {
+        const a = this.worldToScreen(s.x1 ?? s.x ?? 0, s.y1 ?? s.y ?? 0);
+        const b = this.worldToScreen(s.x2 ?? s.x ?? 0, s.y2 ?? s.y ?? 0);
+        ctx.strokeStyle = s.type === 'pipe' ? '#0284c7' : '#ca8a04';
+        ctx.lineWidth = 3;
+        ctx.setLineDash(s.type === 'cable' ? [6, 4] : []);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (s.type === 'downlighter') {
+        const p = this.worldToScreen(s.x, s.y);
+        const r = Math.max(6, (s.radius ?? 75) * this.scale);
+        ctx.fillStyle = 'rgba(234, 179, 8, 0.28)';
+        ctx.strokeStyle = '#ca8a04';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (s.type === 'tank' || s.type === 'boiler') {
+        const tl = this.worldToScreen(s.x, s.y + (s.h ?? 600));
+        const br = this.worldToScreen(s.x + (s.w ?? 600), s.y);
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.18)';
+        ctx.strokeStyle = '#0369a1';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+        ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      }
+    }
+  }
+
+  _drawSkylight(ctx, sky, sol) {
+    const lay = sky.laylight;
+    const roof = sky.roofPane;
+
+    // 1. Daylight Frustum Slice at Z = deckTop (amber translucent)
+    const fr = sol.skylightFrustum;
+    if (fr && fr.frustumSlicePoly.length >= 3) {
+      this._drawPoly(
+        ctx,
+        fr.frustumSlicePoly,
+        'rgba(245, 158, 11, 0.20)',
+        '#d97706',
+        1.5,
+        [6, 4]
+      );
+
+      // Rays from roof pane corners to laylight corners
+      ctx.strokeStyle = 'rgba(217, 119, 6, 0.45)';
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        const lc = this.worldToScreen(fr.layCorners[i].x, fr.layCorners[i].y);
+        const rc = this.worldToScreen(fr.roofCorners[i].x, fr.roofCorners[i].y);
+        ctx.beginPath();
+        ctx.moveTo(lc.x, lc.y);
+        ctx.lineTo(rc.x, rc.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 2. Clipped deck overlap polygons (bright warning highlight)
+    for (const cp of sol.daylightClipping?.clippedPolygons || []) {
+      this._drawPoly(ctx, cp, 'rgba(249, 115, 22, 0.48)', '#c2410c', 2, []);
+    }
+
+    // 3. Ceiling Laylight (Red Cross-Hatch No-Step Zone)
+    if (lay && lay.enabled !== false) {
+      this._fillHatchRect(ctx, lay, 'rgba(239, 68, 68, 0.16)', '#dc2626', 9);
+      const tl = this.worldToScreen(lay.x, lay.y + lay.h);
+      const br = this.worldToScreen(lay.x + lay.w, lay.y);
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      if (br.x - tl.x > 34) {
+        const label = br.x - tl.x > 90 ? 'LAYLIGHT (NO STEP)' : 'NO STEP';
+        const lx = (tl.x + br.x) * 0.5;
+        const ly = (tl.y + br.y) * 0.5;
+        ctx.font = '700 9.5px system-ui, sans-serif';
+        const tw = ctx.measureText(label).width + 8;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.fillRect(lx - tw * 0.5, ly - 7, tw, 14);
+        ctx.fillStyle = '#991b1b';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, lx, ly);
+      }
+    }
+
+    // 4. Roof Skylight Pane
+    if (roof && roof.w > 0 && roof.h > 0) {
+      const tl = this.worldToScreen(roof.x, roof.y + roof.h);
+      const br = this.worldToScreen(roof.x + roof.w, roof.y);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([7, 4]);
+      ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.setLineDash([]);
+      if (br.x - tl.x > 38) {
+        const label = br.x - tl.x > 80 ? 'ROOF SKYLIGHT' : 'SKYLIGHT';
+        const lx = (tl.x + br.x) * 0.5;
+        const ly = tl.y + 11;
+        ctx.font = '600 9.5px system-ui, sans-serif';
+        const tw = ctx.measureText(label).width + 6;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.fillRect(lx - tw * 0.5, ly - 6, tw, 12);
+        ctx.fillStyle = '#0369a1';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, lx, ly);
+      }
+    }
+  }
+
+  _drawHeadroomContours(ctx, contours) {
+    if (!contours) return;
+    const styles = {
+      500: { color: '#94a3b8', label: '0.5m', frac: 0.12 },
+      1000: { color: '#64748b', label: '1.0m', frac: 0.30 },
+      1500: { color: '#3b82f6', label: '1.5m', frac: 0.68 },
+      1800: { color: '#1d4ed8', label: '1.8m', frac: 0.86 },
+    };
+    for (const [lvlStr, segs] of Object.entries(contours)) {
+      const st = styles[lvlStr] || { color: '#64748b', label: `${Number(lvlStr) / 1000}m`, frac: 0.5 };
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      for (const [a, b] of segs) {
+        const sa = this.worldToScreen(a.x, a.y);
+        const sb = this.worldToScreen(b.x, b.y);
+        ctx.moveTo(sa.x, sa.y);
+        ctx.lineTo(sb.x, sb.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (segs.length > 0) {
+        const midSeg = segs[Math.min(segs.length - 1, Math.floor(segs.length * st.frac))];
+        const p = this.worldToScreen(midSeg[0].x, midSeg[0].y);
+        ctx.font = '700 9px ui-monospace, monospace';
+        const tw = ctx.measureText(st.label).width + 4;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+        ctx.fillRect(p.x + 1, p.y - 9, tw, 11);
+        ctx.fillStyle = st.color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(st.label, p.x + 3, p.y - 1);
+      }
+    }
+  }
+
+  _drawSectionLine(ctx, sec, widthX, lengthY) {
+    const axis = sec.axis || 'y';
+    const pos = sec.pos ?? 2400;
+    const a = axis === 'y' ? this.worldToScreen(-180, pos) : this.worldToScreen(pos, -180);
+    const b =
+      axis === 'y'
+        ? this.worldToScreen(widthX + 180, pos)
+        : this.worldToScreen(pos, lengthY + 180);
+
+    ctx.save();
+    ctx.strokeStyle = '#be185d';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([10, 5, 2, 5]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#be185d';
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    ctx.fillText('A', a.x + 4, a.y - 6);
+    ctx.fillText('A', b.x - 14, b.y - 6);
+    ctx.restore();
+  }
+
+  _drawDimensions(ctx, widthX, lengthY, sol) {
+    ctx.save();
+    ctx.strokeStyle = '#64748b';
+    ctx.fillStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.font = '600 10.5px ui-monospace, monospace';
+
+    // Bottom loft width dimension
+    const l1 = this.worldToScreen(0, -240);
+    const l2 = this.worldToScreen(widthX, -240);
+    ctx.beginPath();
+    ctx.moveTo(l1.x, l1.y);
+    ctx.lineTo(l2.x, l2.y);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillText(`Loft X: ${this.fmtLen(widthX)}`, (l1.x + l2.x) * 0.5, l1.y + 13);
+
+    // Left loft length dimension
+    const v1 = this.worldToScreen(-240, 0);
+    const v2 = this.worldToScreen(-240, lengthY);
+    ctx.beginPath();
+    ctx.moveTo(v1.x, v1.y);
+    ctx.lineTo(v2.x, v2.y);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(v1.x - 12, (v1.y + v2.y) * 0.5);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`Loft Y: ${this.fmtLen(lengthY)}`, 0, 0);
+    ctx.restore();
+
+    // Deck bounding box callout cleanly outside top loft edge
+    if (sol.deckBBox.w > 0 && sol.deckBBox.h > 0) {
+      const dimY = Math.max(lengthY + 240, sol.deckBBox.maxY + 180);
+      const db1 = this.worldToScreen(sol.deckBBox.minX, dimY);
+      const db2 = this.worldToScreen(sol.deckBBox.maxX, dimY);
+      const e1 = this.worldToScreen(sol.deckBBox.minX, sol.deckBBox.maxY);
+      const e2 = this.worldToScreen(sol.deckBBox.maxX, sol.deckBBox.maxY);
+      ctx.strokeStyle = 'rgba(29, 78, 216, 0.35)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(e1.x, e1.y);
+      ctx.lineTo(db1.x, db1.y);
+      ctx.moveTo(e2.x, e2.y);
+      ctx.lineTo(db2.x, db2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(db1.x, db1.y);
+      ctx.lineTo(db2.x, db2.y);
+      ctx.stroke();
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillText(
+        `Deck: ${this.fmtLen(sol.deckBBox.w)} × ${this.fmtLen(sol.deckBBox.h)}`,
+        (db1.x + db2.x) * 0.5,
+        db1.y - 6
+      );
+    }
+    ctx.restore();
+  }
+
+  _drawHandles(ctx) {
+    for (const h of this.handles) {
+      const p = this.worldToScreen(h.x, h.y);
+      const isHover = this.hoverHandle && this.hoverHandle.id === h.id;
+      ctx.save();
+      ctx.fillStyle = h.kind === 'sectionLine' ? '#be185d' : isHover ? '#1d4ed8' : '#ffffff';
+      ctx.strokeStyle = h.kind === 'sectionLine' ? '#ffffff' : '#1d4ed8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, isHover ? 6.5 : 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (isHover) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '600 10.5px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(h.label, p.x + 9, p.y - 6);
+      }
+      ctx.restore();
+    }
+  }
+
+  _drawMeasure(ctx, ms) {
+    const a = this.worldToScreen(ms.p1.x, ms.p1.y);
+    const b = this.worldToScreen(ms.p2.x, ms.p2.y);
+    const dx = Math.abs(ms.p2.x - ms.p1.x);
+    const dy = Math.abs(ms.p2.y - ms.p1.y);
+    const dist = Math.hypot(dx, dy);
+
+    ctx.save();
+    ctx.strokeStyle = '#7c3aed';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const mx = (a.x + b.x) * 0.5;
+    const my = (a.y + b.y) * 0.5;
+    const label = `${this.fmtLen(dist)} (ΔX ${this.fmtLen(dx)}, ΔY ${this.fmtLen(dy)})`;
+    ctx.font = '700 11px ui-monospace, monospace';
+    const tw = ctx.measureText(label).width + 12;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillRect(mx - tw * 0.5, my - 24, tw, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my - 15);
+    ctx.restore();
+  }
+
+  _drawFocusReticle(ctx, ret) {
+    const p = this.worldToScreen(ret.x, ret.y);
+    const phase = ((ret.until - performance.now()) % 600) / 600;
+    const r = 14 + (1 - phase) * 18;
+    ctx.save();
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawPoly(ctx, poly, fill, stroke, lineWidth = 1.5, dash = []) {
+    if (!poly || poly.length < 3) return;
+    ctx.save();
+    ctx.beginPath();
+    poly.forEach((pt, idx) => {
+      const sp = this.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.closePath();
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.setLineDash(dash);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}

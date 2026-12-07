@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoftZone StoreFloor — Interactive Loft CAD &amp; BOM Modeller</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-mark">LZ</div>
+      <div>
+        <h1>LoftZone StoreFloor CAD</h1>
+        <div class="topbar-subtitle">3D Geometry, Layout Solver &amp; BOM</div>
+      </div>
+      <span id="statusPill" class="status-pill ok">Valid</span>
+    </div>
+
+    <div class="topbar-controls">
+      <select id="presetSelect" class="select-compact" title="Load loft preset" style="max-width:210px;">
+        <option value="my-loft-starter">My Loft Starter (4.8m × 3.6m)</option>
+        <option value="clean-baseline-48x36">Clean Baseline 4.8m × 3.6m</option>
+        <option value="w-truss-l-shape">W-Truss L-Shape (Supreme P5)</option>
+      </select>
+      <button id="btnUnitToggle" class="btn mono" title="Toggle display units (mm / m)">Units: mm</button>
+      <span class="divider-v"></span>
+      <button id="btnUndo" class="btn" title="Undo last edit" disabled>Undo</button>
+      <button id="btnRedo" class="btn" title="Redo edit" disabled>Redo</button>
+      <button id="btnOptimiseGrid" class="btn" title="Auto-suggest optimal Grid X/Y offsets">Optimise Grid</button>
+      <span class="divider-v"></span>
+      <button id="btnImportJson" class="btn">Import</button>
+      <input id="fileImportJson" type="file" accept=".json,application/json" style="display:none" />
+      <button id="btnExportJson" class="btn">Export</button>
+      <button id="btnPrintSheet" class="btn btn-primary">Print Sheet</button>
+      <button id="btnResetStarter" class="btn" title="Reset saved workspace to starter preset">Reset</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT SIDEBAR: INPUTS -->
+    <aside class="sidebar sidebar-left">
+      <div class="tabs" id="leftTabs">
+        <button class="tab-btn active" data-tab="loft">Loft &amp; Roof</button>
+        <button class="tab-btn" data-tab="system">System &amp; Deck</button>
+        <button class="tab-btn" data-tab="obstacles">Obstacles</button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="tab-pane active" data-pane="loft" id="paneLoft"></div>
+        <div class="tab-pane" data-pane="system" id="paneSystem"></div>
+        <div class="tab-pane" data-pane="obstacles" id="paneObstacles"></div>
+      </div>
+    </aside>
+
+    <!-- CENTER VIEWPORT -->
+    <section class="viewport-col">
+      <div class="viewport-bar">
+        <div class="view-group">
+          <button class="btn btn-sm active" data-viewmode="split">Split View</button>
+          <button class="btn btn-sm" data-viewmode="plan">2D Plan</button>
+          <button class="btn btn-sm" data-viewmode="section">Cross-Section</button>
+          <button class="btn btn-sm" data-viewmode="iso">2.5D Isometric</button>
+        </div>
+
+        <div class="view-group" id="planTools">
+          <button class="btn btn-sm active" data-tool="select">Select / Drag</button>
+          <button class="btn btn-sm" data-tool="pan">Pan</button>
+          <button class="btn btn-sm" data-tool="measure">Measure</button>
+          <button class="btn btn-sm" id="btnFitView">Fit</button>
+          <label class="layer-chip" style="margin-left:4px;">
+            <input type="checkbox" id="chkSnap" checked /> Snap
+          </label>
+        </div>
+
+        <div class="view-group">
+          <span style="font-size:11px;color:var(--ink-muted);">Section:</span>
+          <select id="secAxisSelect" class="select-compact" style="height:24px;font-size:11px;">
+            <option value="y">Slice Y (X profile)</option>
+            <option value="x">Slice X (Y profile)</option>
+          </select>
+          <input id="secPosRange" type="range" min="0" max="6400" step="25" style="width:95px;" />
+          <span id="secPosLabel" class="mono" style="font-size:11px;min-width:56px;">2675 mm</span>
+        </div>
+      </div>
+
+      <div class="layers-strip" id="layersStrip"></div>
+
+      <div class="canvas-stage mode-split" id="canvasStage">
+        <div class="pane-wrap" id="wrapPlan">
+          <canvas id="canvasPlan"></canvas>
+          <div class="pane-overlay-top">
+            <span class="pane-badge">2D CAD Plan (Z = 0 to Deck Top)</span>
+          </div>
+          <div class="cursor-hud" id="cursorHud">X: — | Y: — | Z_roof: — | Clear: —</div>
+        </div>
+
+        <div class="pane-wrap pane-section" id="wrapSection">
+          <canvas id="canvasSection"></canvas>
+          <div class="pane-overlay-top">
+            <span class="pane-badge">Live Cross-Section Elevation</span>
+          </div>
+        </div>
+
+        <div class="pane-wrap hidden" id="wrapIso">
+          <canvas id="canvasIso"></canvas>
+          <div class="pane-overlay-top">
+            <span class="pane-badge">2.5D Isometric Preview</span>
+            <button class="btn btn-sm" id="btnIsoNW">NW</button>
+            <button class="btn btn-sm" id="btnIsoNE">NE</button>
+            <button class="btn btn-sm" id="btnIsoReset">Reset</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT SIDEBAR: BOM & DIAGNOSTICS -->
+    <aside class="sidebar sidebar-right">
+      <div class="tabs" id="rightTabs">
+        <button class="tab-btn active" data-rtab="bom">BOM &amp; Costing</button>
+        <button class="tab-btn" data-rtab="diagnostics">Diagnostics <span id="diagBadge">(0)</span></button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="tab-pane active" data-rpane="bom" id="paneBom"></div>
+        <div class="tab-pane" data-rpane="diagnostics" id="paneDiagnostics"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="./src/ui.js"></script>
+</body>
+</html>
