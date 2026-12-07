@@ -5,7 +5,7 @@
  * roof soffit profile, eaves airflow arrows, and configurable 1.82m human reference figure.
  */
 
-import { evaluateRoofHeight } from './engine.js';
+import { evaluateRoofHeight, evaluateEffectiveCeilingHeight, getRoofRidgeInfo } from './engine.js';
 import { clamp } from './geometry.js';
 
 export class SectionViewRenderer {
@@ -343,7 +343,72 @@ export class SectionViewRenderer {
       }
     }
 
-    // 9. Roof Soffit Profile + Eaves Airflow Arrows
+    // 8b. Intersecting Fixed Obstacles / Exclusions (Chimney, Tank Stand, Risers)
+    for (const ez of p.exclusionZones || []) {
+      if (ez.enabled === false) continue;
+      const orthoMin = axis === 'y' ? ez.y : ez.x;
+      const orthoMax = axis === 'y' ? ez.y + ez.h : ez.x + ez.w;
+      if (slicePos < orthoMin - 150 || slicePos > orthoMax + 150) continue;
+
+      const h0 = axis === 'y' ? ez.x : ez.y;
+      const h1 = axis === 'y' ? ez.x + ez.w : ez.y + ez.h;
+      const sx0 = toSX(h0);
+      const sw = Math.max(4, (h1 - h0) * scale);
+      const kind = ez.kind || 'exclusion';
+      const inSlice = slicePos >= orthoMin && slicePos <= orthoMax;
+
+      ctx.save();
+      ctx.globalAlpha = inSlice ? 0.9 : 0.4;
+      if (kind === 'chimney') {
+        const midC = (h0 + h1) * 0.5;
+        const zTop = Math.max(
+          ez.heightMm ?? 2200,
+          axis === 'y' ? evaluateRoofHeight(loft, midC, slicePos) : evaluateRoofHeight(loft, slicePos, midC)
+        );
+        const yTop = toSY(zTop);
+        const yBot = toSY(0);
+        ctx.fillStyle = 'rgba(180, 83, 9, 0.24)';
+        ctx.strokeStyle = '#9a3412';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(sx0, yTop, sw, yBot - yTop);
+        ctx.strokeRect(sx0, yTop, sw, yBot - yTop);
+        ctx.fillStyle = '#7c2d12';
+        ctx.font = '700 8.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('CHIMNEY', sx0 + sw * 0.5, (yTop + yBot) * 0.5);
+      } else if (kind === 'riser') {
+        const zTop = ez.heightMm ?? 1550;
+        const yTop = toSY(zTop);
+        const yBot = toSY(0);
+        const pw = Math.max(3, Math.min(8, sw * 0.22));
+        for (const frac of [0.35, 0.65]) {
+          const px = sx0 + sw * frac - pw * 0.5;
+          ctx.fillStyle = '#94a3b8';
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 1.1;
+          ctx.fillRect(px, yTop, pw, yBot - yTop);
+          ctx.strokeRect(px, yTop, pw, yBot - yTop);
+        }
+      } else {
+        const zTop = ez.heightMm ?? (kind === 'tank-stand' ? 1050 : 1000);
+        const yTop = toSY(zTop);
+        const yBot = toSY(0);
+        ctx.fillStyle = kind === 'tank-stand' ? 'rgba(217, 119, 6, 0.22)' : 'rgba(100, 116, 139, 0.18)';
+        ctx.strokeStyle = kind === 'tank-stand' ? '#b45309' : '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(sx0, yTop, sw, yBot - yTop);
+        ctx.strokeRect(sx0, yTop, sw, yBot - yTop);
+        if (sw > 30) {
+          ctx.fillStyle = kind === 'tank-stand' ? '#92400e' : '#334155';
+          ctx.font = '700 8px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(kind === 'tank-stand' ? 'TANK STAND' : 'EXCL', sx0 + sw * 0.5, (yTop + yBot) * 0.5);
+        }
+      }
+      ctx.restore();
+    }
+
+    // 9. Roof Soffit Profile + Collar Ties + Brick Gable Highlight
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -356,8 +421,65 @@ export class SectionViewRenderer {
     }
     ctx.stroke();
 
-    // 10. Human Reference Figure standing at peak deck height
+    // Brick gable wall end highlight
+    const ridgeInfo = sol.roofRidgeInfo || getRoofRidgeInfo(loft);
+    const minEndKey = axis === 'y' ? 'x-min' : 'y-min';
+    const maxEndKey = axis === 'y' ? 'x-max' : 'y-max';
+    const drawGableWall = (coordX) => {
+      const rz = axis === 'y' ? evaluateRoofHeight(loft, coordX, slicePos) : evaluateRoofHeight(loft, slicePos, coordX);
+      ctx.save();
+      ctx.strokeStyle = '#991b1b';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(toSX(coordX), toSY(0));
+      ctx.lineTo(toSX(coordX), toSY(rz));
+      ctx.stroke();
+      ctx.fillStyle = '#991b1b';
+      ctx.font = '700 8.5px system-ui, sans-serif';
+      ctx.textAlign = coordX === 0 ? 'left' : 'right';
+      ctx.fillText('BRICK GABLE', toSX(coordX) + (coordX === 0 ? 4 : -4), toSY(rz * 0.5));
+      ctx.restore();
+    };
+    if (ridgeInfo.gableEnds?.includes(minEndKey)) drawGableWall(0);
+    if (ridgeInfo.gableEnds?.includes(maxEndKey)) drawGableWall(spanH);
+
+    // Horizontal Collar Tie Beam & Clear-Height Callout
     const humanH = Number(p.system?.humanHeightMm ?? 1820);
+    if (loft.collarTieEnabled && Number(loft.collarTieHeight) > 0) {
+      const collarZ = Number(loft.collarTieHeight);
+      const collarDepth = Number(loft.collarTieDepth ?? 100);
+      let c0 = null;
+      let c1 = null;
+      for (let i = 0; i <= 96; i++) {
+        const c = (i / 96) * spanH;
+        const rz = axis === 'y' ? evaluateRoofHeight(loft, c, slicePos) : evaluateRoofHeight(loft, slicePos, c);
+        if (rz >= collarZ) {
+          if (c0 === null) c0 = c;
+          c1 = c;
+        }
+      }
+      if (c0 !== null && c1 !== null && c1 - c0 > 100) {
+        const x0 = toSX(c0);
+        const x1 = toSX(c1);
+        const yTop = toSY(collarZ + collarDepth);
+        const yBot = toSY(collarZ);
+        ctx.save();
+        ctx.fillStyle = 'rgba(161, 98, 7, 0.85)';
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 1.4;
+        ctx.fillRect(x0, yTop, x1 - x0, Math.max(3, yBot - yTop));
+        ctx.strokeRect(x0, yTop, x1 - x0, Math.max(3, yBot - yTop));
+
+        const collarClr = Math.round(collarZ - sol.deckTop);
+        ctx.fillStyle = collarClr >= humanH ? '#059669' : '#d97706';
+        ctx.font = '700 9.5px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`Collar Clear: ${collarClr} mm`, (x0 + x1) * 0.5, yBot + 12);
+        ctx.restore();
+      }
+    }
+
+    // 10. Human Reference Figure standing at peak deck height
     const deckMid =
       boardIntervals.length > 0
         ? (boardIntervals[0][0] + boardIntervals[boardIntervals.length - 1][1]) * 0.5
@@ -366,7 +488,10 @@ export class SectionViewRenderer {
     let bestClear = -Infinity;
     for (const [b0, b1] of boardIntervals) {
       for (let c = b0 + 100; c <= b1 - 100; c += 200) {
-        const rz = axis === 'y' ? evaluateRoofHeight(loft, c, slicePos) : evaluateRoofHeight(loft, slicePos, c);
+        const rz =
+          axis === 'y'
+            ? evaluateEffectiveCeilingHeight(loft, c, slicePos)
+            : evaluateEffectiveCeilingHeight(loft, slicePos, c);
         if (rz - sol.deckTop > bestClear) {
           bestClear = rz - sol.deckTop;
           bestStandX = c;

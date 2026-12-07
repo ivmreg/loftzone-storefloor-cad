@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   evaluateRoofHeight,
+  evaluateEffectiveCeilingHeight,
+  getRoofRidgeInfo,
+  getEavesExclusionRects,
   sliceDiagonalAtZ,
   computeDiagonalProjections,
   computeSkylightFrustum,
@@ -14,6 +17,7 @@ import {
   cloneProject,
   CLEAN_BASELINE_48X36,
   MY_LOFT_STARTER,
+  MY_REAL_LOFT,
   W_TRUSS_L_SHAPE,
 } from '../src/presets.js';
 
@@ -235,4 +239,113 @@ test('8. 400mm Joists, FFD Cut-Beam Offcut Reuse & P4 Moisture Rating Advisory',
   const p5Sol = solveProject(starter);
   assert.ok(!p5Sol.warnings.some((w) => w.code === 'MOISTURE_RATING_P4'));
 });
+
+test('9. Gable+Hip Roof Profile, Ridge Info & 3-Edge Eaves Ventilation', () => {
+  const loft = {
+    widthX: 7200,
+    lengthY: 6000,
+    roofProfile: 'gable-hip',
+    ridgeAxis: 'x',
+    ridgePos: 3000,
+    hipEnd: 'max',
+    pitchDeg: 45,
+    hipPitchDeg: 45,
+    eavesHeight: 200,
+    eavesVentMargin: 450,
+  };
+
+  // Gable end at X=0 has full ridge height; hipped end at X=7200 slopes down
+  assert.ok(Math.abs(evaluateRoofHeight(loft, 0, 3000) - 3200) < 1e-6);
+  assert.ok(Math.abs(evaluateRoofHeight(loft, 6000, 3000) - 1400) < 1e-6);
+
+  const ridgeInfo = getRoofRidgeInfo(loft);
+  assert.deepEqual(ridgeInfo.gableEnds, ['x-min']);
+  assert.deepEqual(ridgeInfo.hipEnds, ['x-max']);
+  assert.equal(ridgeInfo.hipLines.length, 2);
+  assert.ok(ridgeInfo.ridgeSegment.x1 === 0 && ridgeInfo.ridgeSegment.x2 === 4200);
+
+  // 3 eaves ventilation strips (Y=min, Y=max, X=max), NO eaves strip on X=0 brick gable wall
+  const eaves = getEavesExclusionRects(loft);
+  assert.equal(eaves.length, 3);
+  assert.ok(!eaves.some((r) => r.id === 'eaves-x-min'));
+  assert.ok(eaves.some((r) => r.id === 'eaves-x-max'));
+});
+
+test('10. Collar-Tie Headroom Cap, Elevated Pipe Blocking & Vertical Riser Board Notching', () => {
+  const proj = cloneProject(CLEAN_BASELINE_48X36);
+  proj.loft.collarTieEnabled = true;
+  proj.loft.collarTieHeight = 2000;
+
+  // Evaluate effective height capped at collarTieHeight
+  assert.equal(evaluateEffectiveCeilingHeight(proj.loft, 2400, 2400), 2000);
+  const stdSol = solveProject(proj);
+  const collarWarn = stdSol.warnings.find((w) => w.code === 'COLLAR_TIE_HEADROOM');
+  assert.ok(collarWarn, 'Expected COLLAR_TIE_HEADROOM warning on 279mm Standard (clear 1703mm < 1820mm)');
+  assert.equal(stdSol.headroomStats.collarClearanceMm, 1703);
+
+  // Switching to Compact 159mm gains +120mm headroom (1823mm >= 1820mm) and clears warning
+  proj.system.supportPreset = 'compact';
+  proj.system.supportHeight = 159;
+  const cmpSol = solveProject(proj);
+  assert.equal(cmpSol.headroomStats.collarClearanceMm, 1823);
+  assert.ok(!cmpSol.warnings.some((w) => w.code === 'COLLAR_TIE_HEADROOM'));
+
+  // Small riser exclusion notches boards cleanly without error
+  const riserProj = cloneProject(CLEAN_BASELINE_48X36);
+  riserProj.exclusionZones.push({
+    id: 'test-riser',
+    kind: 'riser',
+    label: 'Twin Risers',
+    x: 2020,
+    y: 1950,
+    w: 180,
+    h: 180,
+    enabled: true,
+  });
+  const riserSol = solveProject(riserProj);
+  assert.equal(riserSol.errors.length, 0);
+  assert.ok(riserSol.boards.some((b) => b.notches.some((n) => n.strutId === 'test-riser')));
+
+  // Elevated pipe with blocksBeams=true splits beam row & deck
+  const pipeProj = cloneProject(CLEAN_BASELINE_48X36);
+  pipeProj.services.push({
+    id: 'high-pipe',
+    type: 'pipe',
+    label: 'High Pipe',
+    x1: 2000,
+    y1: 1100,
+    x2: 2000,
+    y2: 2500,
+    radius: 60,
+    blocksBeams: true,
+    enabled: true,
+  });
+  const pipeSol = solveProject(pipeProj);
+  assert.ok(pipeSol.deckExclusions.some((e) => e.id === 'svc-excl-high-pipe'));
+});
+
+test('11. MY_REAL_LOFT Video Preset Integrity & Removable Tank Stand', () => {
+  const p = cloneProject(MY_REAL_LOFT);
+  const sol = solveProject(p);
+
+  assert.equal(sol.errors.length, 0, `Expected 0 errors on MY_REAL_LOFT, got: ${JSON.stringify(sol.errors)}`);
+  assert.equal(p.loft.roofProfile, 'gable-hip');
+  assert.equal(p.loft.ridgeAxis, 'x');
+  assert.ok(sol.boards.some((b) => b.isNotched), 'Expected notched boards from struts and vertical pipes');
+  assert.ok(
+    sol.boards.some((b) => b.notches.some((n) => n.strutId === 'ex-vert-pipes')),
+    'Expected board notch around vertical lagged pipes'
+  );
+  assert.ok(sol.kerbs.length >= 1, 'Expected laylight safety kerb');
+  assert.ok(sol.warnings.some((w) => w.code === 'COLLAR_TIE_HEADROOM'));
+  assert.ok(sol.warnings.some((w) => w.code === 'HATCH_STRUT_PROXIMITY'));
+
+  // Removing old tank stand cleanly increases boarded area with 0 hard errors
+  const pRemoved = cloneProject(MY_REAL_LOFT);
+  pRemoved.exclusionZones.find((ez) => ez.id === 'ex-tank-stand').enabled = false;
+  const solRemoved = solveProject(pRemoved);
+  assert.equal(solRemoved.errors.length, 0);
+  assert.ok(solRemoved.deckAreaM2 > sol.deckAreaM2);
+});
+
 

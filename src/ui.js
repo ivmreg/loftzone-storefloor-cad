@@ -6,17 +6,17 @@
 import { DEFAULT_CONFIG } from './config.js';
 import { solveProject, suggestOptimalGridOffset } from './solver.js';
 import { computeBOM } from './bom.js';
-import { cloneProject, getPreset, MY_LOFT_STARTER, sanitizeProject } from './presets.js';
+import { cloneProject, getPreset, MY_REAL_LOFT, MY_LOFT_STARTER, sanitizeProject } from './presets.js';
 import { PlanRenderer2D, DEFAULT_LAYERS } from './renderer2d.js';
 import { SectionViewRenderer } from './sectionView.js';
 import { IsometricViewRenderer } from './isometricView.js';
 import { buildWorkshopSheetHTML } from './exportPrint.js';
 
-const STORAGE_KEY = 'loftzone_storefloor_project_v1';
+const STORAGE_KEY = 'loftzone_storefloor_project_v2';
 
 class LoftCADApp {
   constructor() {
-    this.project = this._loadSaved() || cloneProject(MY_LOFT_STARTER);
+    this.project = this._loadSaved() || cloneProject(MY_REAL_LOFT);
     this.unit = 'mm'; // 'mm' | 'm'
     this.viewMode = 'split'; // 'split' | 'plan' | 'section' | 'iso'
     this.undoStack = [];
@@ -86,7 +86,7 @@ class LoftCADApp {
       onHover: (info) => {
         const hud = document.getElementById('cursorHud');
         const fmt = (mm) => (this.unit === 'm' ? `${(mm / 1000).toFixed(2)}m` : `${Math.round(mm)}mm`);
-        hud.textContent = `X: ${fmt(info.x)} | Y: ${fmt(info.y)} | Z_roof: ${fmt(info.zRoof)} | Clear: ${fmt(info.clearHeadroom)}`;
+        hud.textContent = `X: ${fmt(info.x)} | Y: ${fmt(info.y)} | Z_roof: ${fmt(info.zRoof)} | Clear: ${fmt(info.clearHeadroom)}${info.collarLimited ? ' (collar)' : ''}`;
       },
       onDragStart: () => {
         this._dragSnapshot = cloneProject(this.project);
@@ -153,6 +153,18 @@ class LoftCADApp {
     } else if (handle.kind === 'hatchMove') {
       p.hatch.x = Math.round(tx - p.hatch.w * 0.5);
       p.hatch.y = Math.round(ty - p.hatch.h * 0.5);
+    } else if (handle.kind === 'exclMove') {
+      const ez = (p.exclusionZones || []).find((item) => item.id === handle.exclId);
+      if (ez) {
+        ez.x = Math.round(tx - ez.w * 0.5);
+        ez.y = Math.round(ty - ez.h * 0.5);
+      }
+    } else if (handle.kind === 'exclResize') {
+      const ez = (p.exclusionZones || []).find((item) => item.id === handle.exclId);
+      if (ez) {
+        ez.w = Math.max(100, Math.round(tx - ez.x));
+        ez.h = Math.max(100, Math.round(ty - ez.y));
+      }
     }
     this.recomputeAndRender({ rebuildLeft: false, rebuildRight: true });
   }
@@ -240,8 +252,8 @@ class LoftCADApp {
     document.getElementById('btnResetStarter').addEventListener('click', () => {
       this._pushUndo();
       localStorage.removeItem(STORAGE_KEY);
-      this.project = cloneProject(MY_LOFT_STARTER);
-      presetSel.value = 'my-loft-starter';
+      this.project = cloneProject(MY_REAL_LOFT);
+      presetSel.value = 'my-real-loft';
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       this.renderer2d.fitToLoft();
     });
@@ -353,6 +365,7 @@ class LoftCADApp {
   _initLayerStrip() {
     const defs = [
       ['joists', 'Joists', '#b4834b'],
+      ['exclusions', 'Fixed Obstacles', '#9a3412'],
       ['diagonals', 'Diagonals', '#dc2626'],
       ['skylight', 'Skylight & Frustum', '#f59e0b'],
       ['supports', 'Supports', '#2563eb'],
@@ -488,6 +501,7 @@ class LoftCADApp {
               <label>Roof Profile</label>
               <select id="selRoofProfile">
                 <option value="gable" ${l.roofProfile === 'gable' ? 'selected' : ''}>Gable</option>
+                <option value="gable-hip" ${l.roofProfile === 'gable-hip' ? 'selected' : ''}>Gable + Hip (Semi-Detached)</option>
                 <option value="mono-pitch" ${l.roofProfile === 'mono-pitch' ? 'selected' : ''}>Mono-Pitch</option>
                 <option value="hipped" ${l.roofProfile === 'hipped' ? 'selected' : ''}>Hipped</option>
               </select>
@@ -500,6 +514,24 @@ class LoftCADApp {
               </select>
             </div>
           </div>
+          ${
+            l.roofProfile === 'gable-hip' || l.roofProfile === 'hipped'
+              ? `<div class="field-grid">
+                  ${
+                    l.roofProfile === 'gable-hip'
+                      ? `<div class="field">
+                          <label>Hip End</label>
+                          <select id="selHipEnd">
+                            <option value="max" ${(l.hipEnd || 'max') === 'max' ? 'selected' : ''}>Far End (+${l.ridgeAxis === 'y' ? 'Y' : 'X'})</option>
+                            <option value="min" ${l.hipEnd === 'min' ? 'selected' : ''}>Near End (-${l.ridgeAxis === 'y' ? 'Y' : 'X'})</option>
+                          </select>
+                        </div>`
+                      : ''
+                  }
+                  <div class="field"><label>Hip Pitch (°)</label><input id="inpHipPitch" type="number" min="5" max="75" value="${l.hipPitchDeg ?? l.pitchDeg}" /></div>
+                </div>`
+              : ''
+          }
           <div class="field-grid-3">
             <div class="field"><label>Pitch (°)</label><input id="inpPitch" type="number" min="5" max="75" value="${l.pitchDeg}" /></div>
             <div class="field"><label>${this._uLabel('Eaves H')}</label><input id="inpEavesH" type="number" step="${step}" value="${this._uVal(l.eavesHeight)}" /></div>
@@ -508,6 +540,22 @@ class LoftCADApp {
           <div class="field-grid">
             <div class="field"><label>${this._uLabel('Eaves Vent Strip')}</label><input id="inpEavesVent" type="number" step="${step}" value="${this._uVal(l.eavesVentMargin)}" /></div>
             <div class="field"><label>Insul. Above Joist (mm)</label><input id="inpInsul" type="number" step="10" value="${l.insulationDepthAboveJoist}" /></div>
+          </div>
+          <div class="check-row" style="margin-top:4px;gap:6px;flex-wrap:wrap;">
+            <label class="check-label"><input type="checkbox" id="chkCollarEnabled" ${l.collarTieEnabled ? 'checked' : ''} /> Horizontal Collar Ties</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <label style="font-size:10.5px;color:var(--ink-muted);">Collar Underside Z (mm)</label>
+              <input id="inpCollarH" type="number" min="1200" max="3200" step="10" value="${l.collarTieHeight ?? 2000}" style="width:74px;" class="input-compact" ${l.collarTieEnabled ? '' : 'disabled'} />
+              ${
+                l.collarTieEnabled
+                  ? `<span class="mono" style="font-size:10.5px;color:${
+                      Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297)) >= (p.system?.humanHeightMm ?? 1820)
+                        ? '#059669'
+                        : '#d97706'
+                    };">Clear: ${Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297))} mm</span>`
+                  : ''
+              }
+            </div>
           </div>
         </div>
       </div>
@@ -565,11 +613,23 @@ class LoftCADApp {
       l.ridgeAxis = v;
       l.ridgePos = Math.round((v === 'y' ? l.widthX : l.lengthY) * 0.5);
     });
+    bindVal('selHipEnd', (v) => (l.hipEnd = v));
+    bindVal('inpHipPitch', (v) => (l.hipPitchDeg = Number(v)));
     bindVal('inpPitch', (v) => (l.pitchDeg = Number(v)));
     bindVal('inpEavesH', (v) => (l.eavesHeight = this._fromU(v)));
     bindVal('inpRidgePos', (v) => (l.ridgePos = this._fromU(v)));
     bindVal('inpEavesVent', (v) => (l.eavesVentMargin = Math.max(0, this._fromU(v))));
     bindVal('inpInsul', (v) => (l.insulationDepthAboveJoist = Math.max(0, Number(v))));
+    const chkCollar = document.getElementById('chkCollarEnabled');
+    if (chkCollar) {
+      chkCollar.addEventListener('change', () => {
+        this._pushUndo();
+        l.collarTieEnabled = chkCollar.checked;
+        if (chkCollar.checked && !l.collarTieHeight) l.collarTieHeight = 2000;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    }
+    bindVal('inpCollarH', (v) => (l.collarTieHeight = Math.max(800, Number(v))));
 
     bindVal('selJoistMode', (v) => {
       j.mode = v;
@@ -959,8 +1019,56 @@ class LoftCADApp {
     const hatch = p.hatch;
     const step = this._uStep();
     const pane = document.getElementById('paneObstacles');
+    const esc = (v) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 
     pane.innerHTML = `
+      <div class="section-group">
+        <div class="section-header">
+          <span>Fixed Obstacles &amp; Exclusions</span>
+          <div style="display:flex;gap:3px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btnAddChimney">+Chimney</button>
+            <button class="btn btn-sm" id="btnAddStand">+Stand</button>
+            <button class="btn btn-sm" id="btnAddRiser">+Pipes</button>
+            <button class="btn btn-sm" id="btnAddExcl">+Excl</button>
+          </div>
+        </div>
+        <div class="section-body">
+          ${(p.exclusionZones || []).length === 0 ? '<div class="hint-text">No fixed floor exclusions (chimney, tank stand, vertical pipes).</div>' : ''}
+          ${(p.exclusionZones || [])
+            .map((ez, idx) => {
+              const kind = ez.kind || 'exclusion';
+              return `<div class="item-card">
+                <div class="item-card-head">
+                  <label class="check-label"><input type="checkbox" data-ez-en="${idx}" ${ez.enabled !== false ? 'checked' : ''} /> <input type="text" value="${esc(ez.label || 'Obstacle')}" data-ez-str="${idx}:label" class="input-compact" style="width:155px;font-weight:600;" /></label>
+                  <button class="btn btn-sm btn-danger" data-ez-del="${idx}">×</button>
+                </div>
+                <div class="field-grid-3">
+                  <div class="field">
+                    <label>Kind</label>
+                    <select data-ez-str="${idx}:kind">
+                      <option value="chimney" ${kind === 'chimney' ? 'selected' : ''}>Chimney</option>
+                      <option value="tank-stand" ${kind === 'tank-stand' ? 'selected' : ''}>Tank Stand</option>
+                      <option value="riser" ${kind === 'riser' ? 'selected' : ''}>Vert Pipes</option>
+                      <option value="exclusion" ${kind === 'exclusion' ? 'selected' : ''}>Exclusion</option>
+                    </select>
+                  </div>
+                  <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(ez.x)}" data-ez="${idx}:x" /></div>
+                  <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(ez.y)}" data-ez="${idx}:y" /></div>
+                  <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(ez.w)}" data-ez="${idx}:w" /></div>
+                  <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(ez.h)}" data-ez="${idx}:h" /></div>
+                  <div class="field"><label>Z Ht (mm)</label><input type="number" step="50" value="${ez.heightMm ?? 1200}" data-ez-num="${idx}:heightMm" /></div>
+                </div>
+              </div>`;
+            })
+            .join('')}
+        </div>
+      </div>
+
       <div class="section-group">
         <div class="section-header">
           <span>Diagonal Struts &amp; Trusses</span>
@@ -975,18 +1083,19 @@ class LoftCADApp {
               d.mode === 'truss-array'
                 ? `<div class="item-card">
                     <div class="item-card-head">
-                      <label class="check-label"><input type="checkbox" data-diag-en="${idx}" ${d.enabled !== false ? 'checked' : ''} /> ${d.name || 'Truss Array'}</label>
+                      <label class="check-label"><input type="checkbox" data-diag-en="${idx}" ${d.enabled !== false ? 'checked' : ''} /> ${esc(d.name || 'Truss Array')}</label>
                       <button class="btn btn-sm btn-danger" data-diag-del="${idx}">×</button>
                     </div>
-                    <div class="field-grid-3">
+                    <div class="field-grid">
                       <div class="field"><label>Start Joist</label><input type="number" value="${d.startJoistIndex ?? 1}" data-diag="${idx}:startJoistIndex" /></div>
                       <div class="field"><label>End Joist</label><input type="number" value="${d.endJoistIndex ?? 8}" data-diag="${idx}:endJoistIndex" /></div>
+                      <div class="field"><label>Step (Joists)</label><input type="number" min="1" value="${d.joistStep ?? 1}" data-diag="${idx}:joistStep" /></div>
                       <div class="field"><label>Gang-Nail r</label><input type="number" value="${d.gangNailRadius ?? 0}" data-diag="${idx}:gangNailRadius" /></div>
                     </div>
                   </div>`
                 : `<div class="item-card">
                     <div class="item-card-head">
-                      <label class="check-label"><input type="checkbox" data-diag-en="${idx}" ${d.enabled !== false ? 'checked' : ''} /> ${d.name || `Strut ${idx + 1}`}</label>
+                      <label class="check-label"><input type="checkbox" data-diag-en="${idx}" ${d.enabled !== false ? 'checked' : ''} /> ${esc(d.name || `Strut ${idx + 1}`)}</label>
                       <button class="btn btn-sm btn-danger" data-diag-del="${idx}">×</button>
                     </div>
                     <div class="field-grid-3">
@@ -1058,37 +1167,143 @@ class LoftCADApp {
               <input type="number" step="${step}" value="${this._uVal(hatch.ladderStowageLength ?? 1100)}" data-hatch="ladderStowageLength" />
             </div>
           </div>
+          <div class="check-row" style="margin-top:4px;">
+            <label class="check-label"><input type="checkbox" id="chkHatchAutoCutout" ${hatch.autoCutout ? 'checked' : ''} /> Auto-frame deck around hatch</label>
+          </div>
         </div>
       </div>
 
       <div class="section-group">
         <div class="section-header">
-          <span>Services (Pipes / Tanks / Lights)</span>
-          <div style="display:flex;gap:4px;">
+          <span>Services (Pipes / Cables / Tanks)</span>
+          <div style="display:flex;gap:3px;flex-wrap:wrap;">
             <button class="btn btn-sm" id="btnAddPipe">+Pipe</button>
+            <button class="btn btn-sm" id="btnAddCable">+Cable</button>
             <button class="btn btn-sm" id="btnAddTank">+Tank</button>
+            <button class="btn btn-sm" id="btnAddLight">+Light</button>
           </div>
         </div>
         <div class="section-body">
           ${(p.services || [])
-            .map(
-              (s, idx) => `
-            <div class="item-card">
-              <div class="item-card-head">
-                <label class="check-label"><input type="checkbox" data-svc-en="${idx}" ${s.enabled !== false ? 'checked' : ''} /> ${s.label || s.type}</label>
-                <button class="btn btn-sm btn-danger" data-svc-del="${idx}">×</button>
-              </div>
-              <div class="hint-text">${s.type.toUpperCase()} — ${
-                s.type === 'pipe' || s.type === 'cable'
-                  ? `(${Math.round(s.x1)},${Math.round(s.y1)}) → (${Math.round(s.x2)},${Math.round(s.y2)})`
-                  : `(${Math.round(s.x)},${Math.round(s.y)})`
-              }</div>
-            </div>`
-            )
+            .map((s, idx) => {
+              let fieldsHTML = '';
+              if (s.type === 'pipe' || s.type === 'cable') {
+                fieldsHTML = `
+                  <div class="field-grid-3">
+                    <div class="field"><label>${this._uLabel('X1')}</label><input type="number" step="${step}" value="${this._uVal(s.x1 ?? 0)}" data-svc="${idx}:x1" /></div>
+                    <div class="field"><label>${this._uLabel('Y1')}</label><input type="number" step="${step}" value="${this._uVal(s.y1 ?? 0)}" data-svc="${idx}:y1" /></div>
+                    <div class="field"><label>R (mm)</label><input type="number" step="5" value="${s.radius ?? 35}" data-svc-num="${idx}:radius" /></div>
+                    <div class="field"><label>${this._uLabel('X2')}</label><input type="number" step="${step}" value="${this._uVal(s.x2 ?? 0)}" data-svc="${idx}:x2" /></div>
+                    <div class="field"><label>${this._uLabel('Y2')}</label><input type="number" step="${step}" value="${this._uVal(s.y2 ?? 0)}" data-svc="${idx}:y2" /></div>
+                  </div>
+                  ${
+                    s.type === 'pipe'
+                      ? `<div class="check-row" style="margin-top:4px;"><label class="check-label"><input type="checkbox" data-svc-blocks="${idx}" ${s.blocksBeams ? 'checked' : ''} /> High / Blocks Beams (&gt; ${this.solution?.supportHeight ?? 279} mm)</label></div>`
+                      : ''
+                  }
+                `;
+              } else if (s.type === 'downlighter') {
+                fieldsHTML = `
+                  <div class="field-grid-3">
+                    <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(s.x ?? 0)}" data-svc="${idx}:x" /></div>
+                    <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(s.y ?? 0)}" data-svc="${idx}:y" /></div>
+                    <div class="field"><label>R (mm)</label><input type="number" step="5" value="${s.radius ?? 75}" data-svc-num="${idx}:radius" /></div>
+                  </div>
+                `;
+              } else {
+                fieldsHTML = `
+                  <div class="field-grid">
+                    <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(s.x ?? 0)}" data-svc="${idx}:x" /></div>
+                    <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(s.y ?? 0)}" data-svc="${idx}:y" /></div>
+                    <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(s.w ?? 600)}" data-svc="${idx}:w" /></div>
+                    <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(s.h ?? 600)}" data-svc="${idx}:h" /></div>
+                  </div>
+                `;
+              }
+              return `<div class="item-card">
+                <div class="item-card-head">
+                  <label class="check-label"><input type="checkbox" data-svc-en="${idx}" ${s.enabled !== false ? 'checked' : ''} /> ${esc(s.label || s.type)}</label>
+                  <button class="btn btn-sm btn-danger" data-svc-del="${idx}">×</button>
+                </div>
+                ${fieldsHTML}
+              </div>`;
+            })
             .join('')}
         </div>
       </div>
     `;
+
+    const addExclusion = (kind, label, defaults) => {
+      this._pushUndo();
+      if (!p.exclusionZones) p.exclusionZones = [];
+      p.exclusionZones.push({
+        id: `ez-${kind}-${Date.now()}`,
+        kind,
+        label,
+        enabled: true,
+        ...defaults,
+      });
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    };
+
+    document.getElementById('btnAddChimney').addEventListener('click', () =>
+      addExclusion('chimney', 'Chimney Breast', { x: 4845, y: 3650, w: 555, h: 550, heightMm: 2200 })
+    );
+    document.getElementById('btnAddStand').addEventListener('click', () =>
+      addExclusion('tank-stand', 'Tank / Printer Stand', { x: 3045, y: 1800, w: 510, h: 550, heightMm: 1050 })
+    );
+    document.getElementById('btnAddRiser').addEventListener('click', () =>
+      addExclusion('riser', 'Vertical Pipes', { x: 4380, y: 2000, w: 200, h: 200, heightMm: 1550 })
+    );
+    document.getElementById('btnAddExcl').addEventListener('click', () =>
+      addExclusion('exclusion', `Exclusion ${(p.exclusionZones?.length || 0) + 1}`, {
+        x: 1800,
+        y: 1800,
+        w: 600,
+        h: 600,
+        heightMm: 1000,
+      })
+    );
+
+    pane.querySelectorAll('[data-ez-en]').forEach((el) => {
+      el.addEventListener('change', () => {
+        this._pushUndo();
+        p.exclusionZones[Number(el.dataset.ezEn)].enabled = el.checked;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ez-del]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this._pushUndo();
+        p.exclusionZones.splice(Number(el.dataset.ezDel), 1);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ez]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.ez.split(':');
+        this._pushUndo();
+        const val = this._fromU(el.value);
+        p.exclusionZones[Number(idxStr)][field] = field === 'w' || field === 'h' ? Math.max(50, val) : val;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ez-num]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.ezNum.split(':');
+        this._pushUndo();
+        p.exclusionZones[Number(idxStr)][field] = Math.max(100, Number(el.value) || 0);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ez-str]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.ezStr.split(':');
+        this._pushUndo();
+        p.exclusionZones[Number(idxStr)][field] = el.value;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
 
     document.getElementById('btnAddStrut').addEventListener('click', () => {
       this._pushUndo();
@@ -1179,6 +1394,11 @@ class LoftCADApp {
       hatch.enabled = ev.target.checked;
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
     });
+    document.getElementById('chkHatchAutoCutout').addEventListener('change', (ev) => {
+      this._pushUndo();
+      hatch.autoCutout = ev.target.checked;
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    });
     pane.querySelectorAll('[data-hatch]').forEach((el) => {
       el.addEventListener('change', () => {
         this._pushUndo();
@@ -1202,7 +1422,23 @@ class LoftCADApp {
         y1: 2400,
         x2: 4200,
         y2: 2400,
-        radius: 30,
+        radius: 35,
+        blocksBeams: false,
+        enabled: true,
+      });
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    });
+    document.getElementById('btnAddCable').addEventListener('click', () => {
+      this._pushUndo();
+      p.services.push({
+        id: `svc-${Date.now()}`,
+        type: 'cable',
+        label: `Cable Run ${p.services.length + 1}`,
+        x1: 1800,
+        y1: 3250,
+        x2: 3600,
+        y2: 3250,
+        radius: 25,
         enabled: true,
       });
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
@@ -1221,10 +1457,46 @@ class LoftCADApp {
       });
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
     });
+    document.getElementById('btnAddLight').addEventListener('click', () => {
+      this._pushUndo();
+      p.services.push({
+        id: `svc-${Date.now()}`,
+        type: 'downlighter',
+        label: `Ceiling Light ${p.services.length + 1}`,
+        x: 2400,
+        y: 2800,
+        radius: 75,
+        enabled: true,
+      });
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    });
     pane.querySelectorAll('[data-svc-en]').forEach((el) => {
       el.addEventListener('change', () => {
         this._pushUndo();
         p.services[Number(el.dataset.svcEn)].enabled = el.checked;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-svc-blocks]').forEach((el) => {
+      el.addEventListener('change', () => {
+        this._pushUndo();
+        p.services[Number(el.dataset.svcBlocks)].blocksBeams = el.checked;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-svc]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.svc.split(':');
+        this._pushUndo();
+        p.services[Number(idxStr)][field] = this._fromU(el.value);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-svc-num]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.svcNum.split(':');
+        this._pushUndo();
+        p.services[Number(idxStr)][field] = Math.max(5, Number(el.value) || 0);
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       });
     });

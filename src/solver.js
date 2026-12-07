@@ -12,6 +12,7 @@ import {
   polygonBBox,
   polygonCentroid,
   ensureCCW,
+  expandConvexPolygon,
   clipPolygonByConvex,
   subtractConvexFromPolygons,
   polygonIntersectsRect,
@@ -23,6 +24,8 @@ import {
   getHorizontalIntervalsAtY,
   subtractIntervals,
   evaluateRoofHeight,
+  evaluateEffectiveCeilingHeight,
+  getRoofRidgeInfo,
   getEavesExclusionRects,
   buildJoists,
   joistCoversY,
@@ -247,11 +250,79 @@ export function solveProject(project, configOverrides = {}) {
   // 2. Deck Geometry & Exclusion Zones
   const resolvedDeckZones = resolveDeckZones(project, boardSpec);
   const deckExclusions = [];
+  const verticalNotchPenetrations = [];
+  const hatch = project.hatch?.enabled !== false ? project.hatch : null;
+
   for (const ez of project.exclusionZones || []) {
     if (ez.enabled !== false && ez.w > EPS && ez.h > EPS) {
-      deckExclusions.push({ id: ez.id, x: ez.x, y: ez.y, w: ez.w, h: ez.h, label: ez.label || 'Exclusion' });
+      if (ez.kind === 'riser' && ez.w <= 400 && ez.h <= 400) {
+        verticalNotchPenetrations.push({
+          id: ez.id,
+          x: ez.x,
+          y: ez.y,
+          w: ez.w,
+          h: ez.h,
+          label: ez.label || 'Vertical Pipes',
+        });
+      } else {
+        deckExclusions.push({
+          id: ez.id,
+          x: ez.x,
+          y: ez.y,
+          w: ez.w,
+          h: ez.h,
+          label: ez.label || 'Exclusion',
+          kind: ez.kind || 'exclusion',
+        });
+      }
     }
   }
+
+  if (hatch && hatch.autoCutout === true && hatch.w > EPS && hatch.h > EPS) {
+    deckExclusions.push({
+      id: 'hatch-cutout',
+      x: hatch.x,
+      y: hatch.y,
+      w: hatch.w,
+      h: hatch.h,
+      label: 'Loft Hatch',
+      isHatchCutout: true,
+    });
+  }
+
+  for (const svc of project.services || []) {
+    if (svc.enabled === false) continue;
+    if (svc.type === 'riser') {
+      const rw = svc.w ?? 180;
+      const rh = svc.h ?? 180;
+      if (rw > EPS && rh > EPS) {
+        verticalNotchPenetrations.push({
+          id: svc.id,
+          x: svc.x ?? 0,
+          y: svc.y ?? 0,
+          w: rw,
+          h: rh,
+          label: svc.label || 'Vertical Riser',
+        });
+      }
+    } else if (svc.type === 'pipe' && svc.blocksBeams === true) {
+      const r = svc.radius ?? 45;
+      const sx = Math.min(svc.x1 ?? svc.x ?? 0, svc.x2 ?? svc.x ?? 0) - r;
+      const sy = Math.min(svc.y1 ?? svc.y ?? 0, svc.y2 ?? svc.y ?? 0) - r;
+      const ex = Math.max(svc.x1 ?? svc.x ?? 0, svc.x2 ?? svc.x ?? 0) + r;
+      const ey = Math.max(svc.y1 ?? svc.y ?? 0, svc.y2 ?? svc.y ?? 0) + r;
+      deckExclusions.push({
+        id: `svc-excl-${svc.id}`,
+        x: sx,
+        y: sy,
+        w: Math.max(20, ex - sx),
+        h: Math.max(20, ey - sy),
+        label: svc.label || 'High Pipe',
+        isServiceExclusion: true,
+      });
+    }
+  }
+
   const deckCells = decomposeRectilinearZonesToCells(resolvedDeckZones, deckExclusions);
   const deckAreaMm2 = deckCells.reduce((acc, c) => acc + c.w * c.h, 0);
   const deckAreaM2 = deckAreaMm2 / 1e6;
@@ -311,7 +382,6 @@ export function solveProject(project, configOverrides = {}) {
     });
   }
 
-  const hatch = project.hatch?.enabled !== false ? project.hatch : null;
   if (hatch && hatch.w > EPS && hatch.h > EPS) {
     const hatchRect = { x: hatch.x, y: hatch.y, w: hatch.w, h: hatch.h };
     floorObstacles.push({
@@ -328,6 +398,7 @@ export function solveProject(project, configOverrides = {}) {
   }
 
   for (const ez of deckExclusions) {
+    if (ez.isHatchCutout || ez.isServiceExclusion) continue;
     floorObstacles.push({
       id: ez.id,
       rect: { x: ez.x, y: ez.y, w: ez.w, h: ez.h },
@@ -335,6 +406,21 @@ export function solveProject(project, configOverrides = {}) {
       category: 'exclusion',
     });
     beamExclusions.push({ ...ez, label: ez.label });
+  }
+
+  for (const pen of verticalNotchPenetrations) {
+    const rect = { x: pen.x, y: pen.y, w: pen.w, h: pen.h };
+    floorObstacles.push({
+      id: pen.id,
+      rect,
+      reason: `Support lands on ${pen.label} vertical riser`,
+      category: 'riser',
+    });
+    beamExclusions.push({
+      id: pen.id,
+      ...rect,
+      label: pen.label,
+    });
   }
 
   for (const dp of diagonalProjections) {
@@ -363,17 +449,25 @@ export function solveProject(project, configOverrides = {}) {
   for (const svc of project.services || []) {
     if (svc.enabled === false) continue;
     if (svc.type === 'pipe' || svc.type === 'cable') {
-      const r = svc.radius ?? 35;
+      const r = svc.radius ?? (svc.blocksBeams ? 45 : 35);
       const sx = Math.min(svc.x1 ?? svc.x ?? 0, svc.x2 ?? svc.x ?? 0) - r;
       const sy = Math.min(svc.y1 ?? svc.y ?? 0, svc.y2 ?? svc.y ?? 0) - r;
       const ex = Math.max(svc.x1 ?? svc.x ?? 0, svc.x2 ?? svc.x ?? 0) + r;
       const ey = Math.max(svc.y1 ?? svc.y ?? 0, svc.y2 ?? svc.y ?? 0) + r;
+      const rect = { x: sx, y: sy, w: Math.max(20, ex - sx), h: Math.max(20, ey - sy) };
       floorObstacles.push({
         id: svc.id,
-        rect: { x: sx, y: sy, w: Math.max(20, ex - sx), h: Math.max(20, ey - sy) },
+        rect,
         reason: `Support lands on ${svc.label || svc.type} run (span-over allowed, landing blocked)`,
         category: 'service',
       });
+      if (svc.type === 'pipe' && svc.blocksBeams === true) {
+        beamExclusions.push({
+          id: svc.id,
+          ...rect,
+          label: svc.label || 'High Pipe',
+        });
+      }
     } else if (svc.type === 'tank' || svc.type === 'boiler') {
       const rect = {
         x: svc.x,
@@ -912,6 +1006,22 @@ export function solveProject(project, configOverrides = {}) {
             }
           }
 
+          for (const pen of verticalNotchPenetrations) {
+            const basePoly = rectToPolygon(pen);
+            const penPoly = notchClearance > 0 ? expandConvexPolygon(basePoly, notchClearance) : basePoly;
+            const clippedNotch = clipPolygonByConvex(rectToPolygon(p), penPoly);
+            if (clippedNotch.length >= 3 && polygonArea(clippedNotch) > 4) {
+              notches.push({
+                strutId: pen.id,
+                strutName: pen.label,
+                polygon: clippedNotch,
+                bbox: polygonBBox(clippedNotch),
+                areaMm2: polygonArea(clippedNotch),
+              });
+              solidPolygons = subtractConvexFromPolygons(solidPolygons, penPoly);
+            }
+          }
+
           const netAreaMm2 = solidPolygons.reduce((sum, sp) => sum + polygonArea(sp), 0);
           if (netAreaMm2 < 100) continue;
 
@@ -1055,7 +1165,9 @@ export function solveProject(project, configOverrides = {}) {
         (bm) =>
           bm.y >= hatch.y - tol &&
           bm.y <= hatch.y + hatch.h + tol &&
-          (Math.abs(bm.x1 - hingeX) <= tol || Math.abs(bm.x2 - hingeX) <= tol)
+          (Math.abs(bm.x1 - hingeX) <= tol ||
+            Math.abs(bm.x2 - hingeX) <= tol ||
+            (bm.x1 <= hingeX + tol && bm.x2 >= hingeX - tol))
       );
       hingeSupported = matchingRows.length >= 2;
     }
@@ -1069,6 +1181,32 @@ export function solveProject(project, configOverrides = {}) {
         hingeY,
         'hatch'
       );
+    }
+
+    if (deckCells.length > 0) {
+      const boxDistToHatch = (bb) => {
+        if (!bb) return Infinity;
+        const dx = Math.max(0, hatch.x - bb.maxX, bb.minX - (hatch.x + hatch.w));
+        const dy = Math.max(0, hatch.y - bb.maxY, bb.minY - (hatch.y + hatch.h));
+        return Math.hypot(dx, dy);
+      };
+      const nearbyStruts = [];
+      for (const dp of diagonalProjections) {
+        const dMin = Math.min(boxDistToHatch(dp.floorBBox), boxDistToHatch(dp.deckBBox));
+        if (dMin <= 180) {
+          nearbyStruts.push({ dp, dMin });
+        }
+      }
+      if (nearbyStruts.length > 0) {
+        pushWarning(
+          'HATCH_STRUT_PROXIMITY',
+          `Tight Diagonal Struts Around Loft Hatch (${nearbyStruts.length})`,
+          `${nearbyStruts.length} structural strut(s) pass within 180 mm of the loft hatch. Verify the ${Math.round(deckTop)} mm raised hatch collar and ladder pivot/stowage clearance before cutting boards.`,
+          hatch.x + hatch.w * 0.5,
+          hatch.y + hatch.h * 0.5,
+          'hatch'
+        );
+      }
     }
   }
 
@@ -1268,7 +1406,7 @@ export function solveProject(project, configOverrides = {}) {
     );
   }
 
-  // 14. Low Headroom Check
+  // 14. Low Headroom & Collar-Tie Check
   const lowHeadroomThreshold = Number(system.lowHeadroomMm ?? config.thresholds.lowHeadroomMm);
   const lowHeadroomPoints = [];
   let minDeckHeadroom = Infinity;
@@ -1277,7 +1415,7 @@ export function solveProject(project, configOverrides = {}) {
     const step = 300;
     for (let sx = c.x + 150; sx <= c.x + c.w; sx += step) {
       for (let sy = c.y + 150; sy <= c.y + c.h; sy += step) {
-        const clearH = evaluateRoofHeight(loft, sx, sy) - deckTop;
+        const clearH = evaluateEffectiveCeilingHeight(loft, sx, sy) - deckTop;
         if (clearH < minDeckHeadroom) minDeckHeadroom = clearH;
         if (clearH > maxDeckHeadroom) maxDeckHeadroom = clearH;
         if (clearH < lowHeadroomThreshold) {
@@ -1292,15 +1430,34 @@ export function solveProject(project, configOverrides = {}) {
     pushWarning(
       'LOW_HEADROOM',
       `Low Headroom Zone (min ${Math.round(worst.clearH)} mm)`,
-      `${lowHeadroomPoints.length} deck sample point(s) have < ${lowHeadroomThreshold} mm clear height below roof soffit (lowest ${Math.round(worst.clearH)} mm). Consider StoreFloor Compact (159 mm) or trimming perimeter.`,
+      `${lowHeadroomPoints.length} deck sample point(s) have < ${lowHeadroomThreshold} mm clear height below ceiling/roof soffit (lowest ${Math.round(worst.clearH)} mm). Consider StoreFloor Compact (159 mm) or trimming perimeter.`,
       worst.x,
       worst.y,
       'headroom'
     );
   }
 
+  let collarTieHeight = null;
+  let collarClearanceMm = null;
+  if (loft.collarTieEnabled && Number(loft.collarTieHeight) > 0) {
+    collarTieHeight = Number(loft.collarTieHeight);
+    collarClearanceMm = Math.round(collarTieHeight - deckTop);
+    const humanH = Number(system.humanHeightMm ?? 1820);
+    if (collarClearanceMm < humanH) {
+      pushWarning(
+        'COLLAR_TIE_HEADROOM',
+        `Collar-Tie Clear Height (${collarClearanceMm} mm)`,
+        `Clear height beneath horizontal collar ties is ${collarClearanceMm} mm (< ${humanH} mm standing reference). StoreFloor Compact (159 mm) recovers +${Math.max(0, Math.round(supportHeight - 159))} mm headroom.`,
+        (deckMinX + deckMaxX) * 0.5,
+        (deckMinY + deckMaxY) * 0.5,
+        'collar-tie'
+      );
+    }
+  }
+
   // 15. Headroom Contours
   const headroomContours = computeHeadroomContours(loft, deckTop, [500, 1000, 1500, 1800], 200);
+  const roofRidgeInfo = getRoofRidgeInfo(loft);
 
   // 16. Cut-Beam FFD Packing
   const fullBeams = beams.filter((b) => !b.isCut);
@@ -1319,7 +1476,10 @@ export function solveProject(project, configOverrides = {}) {
     joists,
     trimmers,
     eavesRects,
+    roofRidgeInfo,
     resolvedDeckZones,
+    deckExclusions,
+    verticalNotchPenetrations,
     deckCells,
     deckBBox,
     deckAreaM2,
@@ -1341,6 +1501,8 @@ export function solveProject(project, configOverrides = {}) {
     headroomStats: {
       minMm: Number.isFinite(minDeckHeadroom) ? Math.round(minDeckHeadroom) : 0,
       maxMm: Number.isFinite(maxDeckHeadroom) ? Math.round(maxDeckHeadroom) : 0,
+      collarTieHeight,
+      collarClearanceMm,
     },
     errors,
     warnings,
@@ -1368,10 +1530,16 @@ export function suggestOptimalGridOffset(project, configOverrides = {}) {
   const deckMinY = cells.reduce((m, c) => Math.min(m, c.y), Infinity);
   const hatch = project.hatch?.enabled !== false ? project.hatch : null;
   if (hatch && Number.isFinite(deckMinY)) {
-    const hingeY = (hatch.hingeEdge || 'bottom') === 'top' ? hatch.y + hatch.h : hatch.y;
-    const modOffset = (((hingeY - deckMinY) % beamSpacingY) + beamSpacingY) % beamSpacingY;
-    const centered = modOffset > beamSpacingY * 0.5 ? modOffset - beamSpacingY : modOffset;
-    candidatesY.add(Math.round(centered));
+    const hingeEdge = hatch.hingeEdge || 'bottom';
+    const alignYs =
+      hingeEdge === 'left' || hingeEdge === 'right'
+        ? [hatch.y, hatch.y + hatch.h]
+        : [hingeEdge === 'top' ? hatch.y + hatch.h : hatch.y];
+    for (const targetY of alignYs) {
+      const modOffset = (((targetY - deckMinY) % beamSpacingY) + beamSpacingY) % beamSpacingY;
+      const centered = modOffset > beamSpacingY * 0.5 ? modOffset - beamSpacingY : modOffset;
+      candidatesY.add(Math.round(centered));
+    }
   }
 
   let best = null;

@@ -2,6 +2,8 @@
  * Printable Workshop Sheet Generator (Self-Contained Vector SVG + HTML Print Layout).
  */
 
+import { getRoofRidgeInfo } from './engine.js';
+
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -28,6 +30,31 @@ export function buildWorkshopSVG(project, solution) {
   parts.push(
     `<rect x="0" y="0" width="${widthX}" height="${lengthY}" fill="#ffffff" stroke="#1e293b" stroke-width="18"/>`
   );
+
+  // Ridge, Hip Lines & Brick Gable Wall Highlight
+  const ridgeInfo = solution.roofRidgeInfo || getRoofRidgeInfo(loft);
+  if (ridgeInfo.ridgeSegment) {
+    const rs = ridgeInfo.ridgeSegment;
+    parts.push(
+      `<line x1="${rs.x1}" y1="${sy(rs.y1)}" x2="${rs.x2}" y2="${sy(rs.y2)}" stroke="#64748b" stroke-width="10" stroke-dasharray="40 25"/>`
+    );
+  }
+  for (const hl of ridgeInfo.hipLines || []) {
+    parts.push(
+      `<line x1="${hl.x1}" y1="${sy(hl.y1)}" x2="${hl.x2}" y2="${sy(hl.y2)}" stroke="#64748b" stroke-width="8" stroke-dasharray="30 20"/>`
+    );
+  }
+  for (const ge of ridgeInfo.gableEnds || []) {
+    if (ge === 'x-min') {
+      parts.push(`<line x1="0" y1="0" x2="0" y2="${lengthY}" stroke="#991b1b" stroke-width="28"/>`);
+    } else if (ge === 'x-max') {
+      parts.push(`<line x1="${widthX}" y1="0" x2="${widthX}" y2="${lengthY}" stroke="#991b1b" stroke-width="28"/>`);
+    } else if (ge === 'y-min') {
+      parts.push(`<line x1="0" y1="${sy(0)}" x2="${widthX}" y2="${sy(0)}" stroke="#991b1b" stroke-width="28"/>`);
+    } else {
+      parts.push(`<line x1="0" y1="${sy(lengthY)}" x2="${widthX}" y2="${sy(lengthY)}" stroke="#991b1b" stroke-width="28"/>`);
+    }
+  }
 
   // Eaves margin
   for (const er of solution.eavesRects || []) {
@@ -117,6 +144,33 @@ export function buildWorkshopSVG(project, solution) {
     }
   }
 
+  // Fixed Obstacles / Exclusions
+  for (const ez of project.exclusionZones || []) {
+    if (ez.enabled === false) continue;
+    const kind = ez.kind || 'exclusion';
+    const fill =
+      kind === 'chimney'
+        ? 'rgba(180,83,9,0.22)'
+        : kind === 'tank-stand'
+          ? 'rgba(217,119,6,0.18)'
+          : 'rgba(100,116,139,0.18)';
+    const stroke = kind === 'chimney' ? '#9a3412' : kind === 'tank-stand' ? '#b45309' : '#475569';
+    parts.push(
+      `<rect x="${ez.x}" y="${sy(ez.y + ez.h)}" width="${ez.w}" height="${ez.h}" fill="${fill}" stroke="${stroke}" stroke-width="10"/>`
+    );
+    if (kind === 'riser') {
+      const cy = sy(ez.y + ez.h * 0.5);
+      const r = Math.max(18, Math.min(ez.w, ez.h) * 0.18);
+      parts.push(`<circle cx="${ez.x + ez.w * 0.35}" cy="${cy}" r="${r}" fill="#94a3b8" stroke="#334155" stroke-width="6"/>`);
+      parts.push(`<circle cx="${ez.x + ez.w * 0.65}" cy="${cy}" r="${r}" fill="#94a3b8" stroke="#334155" stroke-width="6"/>`);
+    }
+    const shortTag =
+      kind === 'chimney' ? 'CHIMNEY' : kind === 'tank-stand' ? 'TANK STAND' : kind === 'riser' ? 'PIPES' : 'EXCL';
+    parts.push(
+      `<text x="${ez.x + ez.w * 0.5}" y="${sy(ez.y + ez.h * 0.5)}" font-size="60" font-family="sans-serif" font-weight="bold" fill="${stroke}" text-anchor="middle" dominant-baseline="middle">${shortTag}</text>`
+    );
+  }
+
   // Diagonals
   for (const dp of solution.diagonalProjections || []) {
     if (dp.notchPolygon.length >= 3) {
@@ -174,6 +228,11 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     )
     .join('');
 
+  const collarMeta =
+    solution.headroomStats?.collarClearanceMm != null
+      ? ` | Collar Clear: <strong>${solution.headroomStats.collarClearanceMm} mm</strong>`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -202,7 +261,7 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     System: <strong>${escapeHtml(solution.supportPreset)} (${solution.supportHeight} mm)</strong> |
     Deck Top: <strong>${solution.deckTop} mm</strong> |
     Board: <strong>${escapeHtml(bom.boards.spec.name)}</strong> |
-    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>
+    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>${collarMeta}
   </div>
 
   <h2>Dimensioned 2D Plan</h2>

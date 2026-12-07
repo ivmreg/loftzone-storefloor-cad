@@ -59,9 +59,39 @@ function degToRad(deg) {
   return (deg * Math.PI) / 180;
 }
 
+function evalGableSideHeight(loft, x, y) {
+  const widthX = Math.max(1, loft.widthX || 4800);
+  const lengthY = Math.max(1, loft.lengthY || 5600);
+  const eavesH = loft.eavesHeight ?? 150;
+  const ridgeAxis = loft.ridgeAxis || 'x';
+  const pitch1 = clamp(loft.pitchDeg ?? 35, 5, 75);
+  const tan1 = Math.tan(degToRad(pitch1));
+
+  const span = ridgeAxis === 'y' ? widthX : lengthY;
+  const coord = ridgeAxis === 'y' ? clamp(x, 0, span) : clamp(y, 0, span);
+  const defaultRidge = span * 0.5;
+  const ridgePos = clamp(loft.ridgePos ?? defaultRidge, 1, span - 1);
+
+  if (loft.pitchDeg2 != null) {
+    const tan2 = Math.tan(degToRad(clamp(loft.pitchDeg2, 5, 75)));
+    return Math.min(eavesH + coord * tan1, eavesH + (span - coord) * tan2);
+  }
+
+  if (Math.abs(ridgePos - defaultRidge) <= 1e-3) {
+    return eavesH + Math.min(coord, span - coord) * tan1;
+  }
+
+  const ridgeHeight = eavesH + ridgePos * tan1;
+  if (coord <= ridgePos) {
+    return eavesH + coord * tan1;
+  }
+  const frac = (span - coord) / Math.max(1, span - ridgePos);
+  return eavesH + frac * (ridgeHeight - eavesH);
+}
+
 /**
  * Evaluates roof soffit height Z_roof(x, y) above joist top (Z = 0) in mm.
- * Supports: 'gable', 'mono-pitch', 'hipped'.
+ * Supports: 'gable', 'mono-pitch', 'hipped', 'gable-hip'.
  */
 export function evaluateRoofHeight(loft, x, y) {
   const widthX = Math.max(1, loft.widthX || 4800);
@@ -103,27 +133,178 @@ export function evaluateRoofHeight(loft, x, y) {
     }
   }
 
+  if (profile === 'gable-hip') {
+    const hipEnd = loft.hipEnd || 'max';
+    const hipPitch = loft.hipPitchDeg != null ? clamp(loft.hipPitchDeg, 5, 75) : pitch1;
+    const tanHip = Math.tan(degToRad(hipPitch));
+    const cx = clamp(x, 0, widthX);
+    const cy = clamp(y, 0, lengthY);
+    const zSide = evalGableSideHeight(loft, x, y);
+    const zHip =
+      ridgeAxis === 'y'
+        ? eavesH + (hipEnd === 'min' ? cy : lengthY - cy) * tanHip
+        : eavesH + (hipEnd === 'min' ? cx : widthX - cx) * tanHip;
+    return Math.min(zSide, zHip);
+  }
+
   // Default: 'gable'
+  return evalGableSideHeight(loft, x, y);
+}
+
+/**
+ * Evaluates effective ceiling clearance Z above joist top (Z = 0) in mm,
+ * capping roof height at horizontal collar ties if enabled.
+ */
+export function evaluateEffectiveCeilingHeight(loft, x, y) {
+  const zRoof = evaluateRoofHeight(loft, x, y);
+  if (loft?.collarTieEnabled && Number(loft.collarTieHeight) > 0) {
+    return Math.min(zRoof, Number(loft.collarTieHeight));
+  }
+  return zRoof;
+}
+
+/**
+ * Returns ridge segment, hip rafter segments, gable ends, hip ends, and ridge height.
+ */
+export function getRoofRidgeInfo(loft) {
+  const widthX = Math.max(1, loft?.widthX || 4800);
+  const lengthY = Math.max(1, loft?.lengthY || 5600);
+  const eavesH = loft?.eavesHeight ?? 150;
+  const profile = loft?.roofProfile || 'gable';
+  const ridgeAxis = loft?.ridgeAxis || 'x';
+  const pitch1 = clamp(loft?.pitchDeg ?? 35, 5, 75);
+  const hipPitch = loft?.hipPitchDeg != null ? clamp(loft.hipPitchDeg, 5, 75) : pitch1;
+  const tanHip = Math.tan(degToRad(hipPitch));
+
+  if (profile === 'mono-pitch') {
+    const highSide = loft?.monoHighSide || 'max';
+    const ridgeHeight =
+      ridgeAxis === 'y'
+        ? evaluateRoofHeight(loft, highSide === 'min' ? 0 : widthX, 0)
+        : evaluateRoofHeight(loft, 0, highSide === 'min' ? 0 : lengthY);
+    return {
+      ridgeSegment: null,
+      hipLines: [],
+      gableEnds: [],
+      hipEnds: [],
+      ridgeHeight,
+    };
+  }
+
   const span = ridgeAxis === 'y' ? widthX : lengthY;
-  const coord = ridgeAxis === 'y' ? clamp(x, 0, span) : clamp(y, 0, span);
-  const defaultRidge = span * 0.5;
-  const ridgePos = clamp(loft.ridgePos ?? defaultRidge, 1, span - 1);
+  const lengthAlongRidge = ridgeAxis === 'y' ? lengthY : widthX;
+  const ridgePos = clamp(loft?.ridgePos ?? span * 0.5, 1, span - 1);
+  const ridgeHeight =
+    ridgeAxis === 'y'
+      ? evalGableSideHeight(loft, ridgePos, 0)
+      : evalGableSideHeight(loft, 0, ridgePos);
 
-  if (loft.pitchDeg2 != null) {
-    const tan2 = Math.tan(degToRad(clamp(loft.pitchDeg2, 5, 75)));
-    return Math.min(eavesH + coord * tan1, eavesH + (span - coord) * tan2);
+  if (profile === 'gable') {
+    const ridgeSegment =
+      ridgeAxis === 'y'
+        ? { x1: ridgePos, y1: 0, z1: ridgeHeight, x2: ridgePos, y2: lengthY, z2: ridgeHeight }
+        : { x1: 0, y1: ridgePos, z1: ridgeHeight, x2: widthX, y2: ridgePos, z2: ridgeHeight };
+    return {
+      ridgeSegment,
+      hipLines: [],
+      gableEnds: ridgeAxis === 'y' ? ['y-min', 'y-max'] : ['x-min', 'x-max'],
+      hipEnds: [],
+      ridgeHeight,
+    };
   }
 
-  if (Math.abs(ridgePos - defaultRidge) <= 1e-3) {
-    return eavesH + Math.min(coord, span - coord) * tan1;
+  if (profile === 'hipped') {
+    const hipRun = clamp((ridgeHeight - eavesH) / Math.max(EPS, tanHip), 0, lengthAlongRidge * 0.5);
+    const zApexMin = eavesH + hipRun * tanHip;
+    const zApexMax = zApexMin;
+    if (ridgeAxis === 'y') {
+      const a1 = { x: ridgePos, y: hipRun, z: zApexMin };
+      const a2 = { x: ridgePos, y: lengthY - hipRun, z: zApexMax };
+      return {
+        ridgeSegment: { x1: a1.x, y1: a1.y, z1: a1.z, x2: a2.x, y2: a2.y, z2: a2.z },
+        hipLines: [
+          { x1: a1.x, y1: a1.y, z1: a1.z, x2: 0, y2: 0, z2: eavesH },
+          { x1: a1.x, y1: a1.y, z1: a1.z, x2: widthX, y2: 0, z2: eavesH },
+          { x1: a2.x, y1: a2.y, z1: a2.z, x2: 0, y2: lengthY, z2: eavesH },
+          { x1: a2.x, y1: a2.y, z1: a2.z, x2: widthX, y2: lengthY, z2: eavesH },
+        ],
+        gableEnds: [],
+        hipEnds: ['y-min', 'y-max'],
+        ridgeHeight: zApexMin,
+      };
+    } else {
+      const a1 = { x: hipRun, y: ridgePos, z: zApexMin };
+      const a2 = { x: widthX - hipRun, y: ridgePos, z: zApexMax };
+      return {
+        ridgeSegment: { x1: a1.x, y1: a1.y, z1: a1.z, x2: a2.x, y2: a2.y, z2: a2.z },
+        hipLines: [
+          { x1: a1.x, y1: a1.y, z1: a1.z, x2: 0, y2: 0, z2: eavesH },
+          { x1: a1.x, y1: a1.y, z1: a1.z, x2: 0, y2: lengthY, z2: eavesH },
+          { x1: a2.x, y1: a2.y, z1: a2.z, x2: widthX, y2: 0, z2: eavesH },
+          { x1: a2.x, y1: a2.y, z1: a2.z, x2: widthX, y2: lengthY, z2: eavesH },
+        ],
+        gableEnds: [],
+        hipEnds: ['x-min', 'x-max'],
+        ridgeHeight: zApexMin,
+      };
+    }
   }
 
-  const ridgeHeight = eavesH + ridgePos * tan1;
-  if (coord <= ridgePos) {
-    return eavesH + coord * tan1;
+  // 'gable-hip'
+  const hipEnd = loft?.hipEnd || 'max';
+  const hipRun = clamp((ridgeHeight - eavesH) / Math.max(EPS, tanHip), 0, lengthAlongRidge);
+  const zApex = eavesH + hipRun * tanHip;
+  if (ridgeAxis === 'y') {
+    if (hipEnd === 'min') {
+      const apex = { x: ridgePos, y: hipRun, z: zApex };
+      return {
+        ridgeSegment: { x1: apex.x, y1: apex.y, z1: apex.z, x2: ridgePos, y2: lengthY, z2: ridgeHeight },
+        hipLines: [
+          { x1: apex.x, y1: apex.y, z1: apex.z, x2: 0, y2: 0, z2: eavesH },
+          { x1: apex.x, y1: apex.y, z1: apex.z, x2: widthX, y2: 0, z2: eavesH },
+        ],
+        gableEnds: ['y-max'],
+        hipEnds: ['y-min'],
+        ridgeHeight,
+      };
+    }
+    const apex = { x: ridgePos, y: lengthY - hipRun, z: zApex };
+    return {
+      ridgeSegment: { x1: ridgePos, y1: 0, z1: ridgeHeight, x2: apex.x, y2: apex.y, z2: apex.z },
+      hipLines: [
+        { x1: apex.x, y1: apex.y, z1: apex.z, x2: 0, y2: lengthY, z2: eavesH },
+        { x1: apex.x, y1: apex.y, z1: apex.z, x2: widthX, y2: lengthY, z2: eavesH },
+      ],
+      gableEnds: ['y-min'],
+      hipEnds: ['y-max'],
+      ridgeHeight,
+    };
+  } else {
+    if (hipEnd === 'min') {
+      const apex = { x: hipRun, y: ridgePos, z: zApex };
+      return {
+        ridgeSegment: { x1: apex.x, y1: apex.y, z1: apex.z, x2: widthX, y2: ridgePos, z2: ridgeHeight },
+        hipLines: [
+          { x1: apex.x, y1: apex.y, z1: apex.z, x2: 0, y2: 0, z2: eavesH },
+          { x1: apex.x, y1: apex.y, z1: apex.z, x2: 0, y2: lengthY, z2: eavesH },
+        ],
+        gableEnds: ['x-max'],
+        hipEnds: ['x-min'],
+        ridgeHeight,
+      };
+    }
+    const apex = { x: widthX - hipRun, y: ridgePos, z: zApex };
+    return {
+      ridgeSegment: { x1: 0, y1: ridgePos, z1: ridgeHeight, x2: apex.x, y2: apex.y, z2: apex.z },
+      hipLines: [
+        { x1: apex.x, y1: apex.y, z1: apex.z, x2: widthX, y2: 0, z2: eavesH },
+        { x1: apex.x, y1: apex.y, z1: apex.z, x2: widthX, y2: lengthY, z2: eavesH },
+      ],
+      gableEnds: ['x-min'],
+      hipEnds: ['x-max'],
+      ridgeHeight,
+    };
   }
-  const frac = (span - coord) / Math.max(1, span - ridgePos);
-  return eavesH + frac * (ridgeHeight - eavesH);
 }
 
 /**
@@ -161,6 +342,28 @@ export function getEavesExclusionRects(loft) {
     rects.push({ id: 'eaves-x-max', x: Math.max(0, widthX - m), y: 0, w: m, h: lengthY });
     rects.push({ id: 'eaves-y-min', x: 0, y: 0, w: widthX, h: m });
     rects.push({ id: 'eaves-y-max', x: 0, y: Math.max(0, lengthY - m), w: widthX, h: m });
+    return rects;
+  }
+
+  if (profile === 'gable-hip') {
+    const hipEnd = loft.hipEnd || 'max';
+    if (ridgeAxis === 'y') {
+      rects.push({ id: 'eaves-x-min', x: 0, y: 0, w: m, h: lengthY });
+      rects.push({ id: 'eaves-x-max', x: Math.max(0, widthX - m), y: 0, w: m, h: lengthY });
+      rects.push(
+        hipEnd === 'min'
+          ? { id: 'eaves-y-min', x: 0, y: 0, w: widthX, h: m }
+          : { id: 'eaves-y-max', x: 0, y: Math.max(0, lengthY - m), w: widthX, h: m }
+      );
+    } else {
+      rects.push({ id: 'eaves-y-min', x: 0, y: 0, w: widthX, h: m });
+      rects.push({ id: 'eaves-y-max', x: 0, y: Math.max(0, lengthY - m), w: widthX, h: m });
+      rects.push(
+        hipEnd === 'min'
+          ? { id: 'eaves-x-min', x: 0, y: 0, w: m, h: lengthY }
+          : { id: 'eaves-x-max', x: Math.max(0, widthX - m), y: 0, w: m, h: lengthY }
+      );
+    }
     return rects;
   }
 
@@ -627,7 +830,7 @@ export function computeHeadroomContours(loft, deckTop, levels = [500, 1000, 1500
 
   // Precompute grid heights
   const grid = Array.from({ length: ny + 1 }, (_, j) =>
-    Array.from({ length: nx + 1 }, (_, i) => evaluateRoofHeight(loft, i * dx, j * dy) - deckTop)
+    Array.from({ length: nx + 1 }, (_, i) => evaluateEffectiveCeilingHeight(loft, i * dx, j * dy) - deckTop)
   );
 
   const contours = {};

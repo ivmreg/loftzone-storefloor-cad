@@ -3,12 +3,13 @@
  * Coordinate mapping: world X -> right, world Y -> UP (screen Y flipped).
  */
 
-import { evaluateRoofHeight } from './engine.js';
+import { evaluateRoofHeight, evaluateEffectiveCeilingHeight, getRoofRidgeInfo } from './engine.js';
 import { clamp, polygonCentroid } from './geometry.js';
 
 export const DEFAULT_LAYERS = {
   joists: true,
   eaves: true,
+  exclusions: true,
   diagonals: true,
   skylight: true,
   supports: true,
@@ -285,6 +286,29 @@ export class PlanRenderer2D {
         label: 'Move Hatch',
       });
     }
+
+    // Fixed Obstacles / Exclusions
+    if (this.layers.exclusions) {
+      for (const ez of p.exclusionZones || []) {
+        if (ez.enabled === false) continue;
+        this.handles.push({
+          id: `excl-${ez.id}-move`,
+          kind: 'exclMove',
+          exclId: ez.id,
+          x: ez.x + ez.w * 0.5,
+          y: ez.y + ez.h * 0.5,
+          label: `Move ${ez.label || 'Obstacle'}`,
+        });
+        this.handles.push({
+          id: `excl-${ez.id}-resize`,
+          kind: 'exclResize',
+          exclId: ez.id,
+          x: ez.x + ez.w,
+          y: ez.y + ez.h,
+          label: `Resize ${ez.label || 'Obstacle'}`,
+        });
+      }
+    }
   }
 
   _hitHandle(sx, sy) {
@@ -375,12 +399,14 @@ export class PlanRenderer2D {
 
       if (this.project) {
         const zRoof = evaluateRoofHeight(this.project.loft, world.x, world.y);
+        const zEff = evaluateEffectiveCeilingHeight(this.project.loft, world.x, world.y);
         const deckTop = this.solution?.deckTop ?? 297;
         this.callbacks.onHover?.({
           x: world.x,
           y: world.y,
           zRoof,
-          clearHeadroom: zRoof - deckTop,
+          clearHeadroom: zEff - deckTop,
+          collarLimited: zEff < zRoof - 0.5,
         });
       }
 
@@ -463,6 +489,9 @@ export class PlanRenderer2D {
     ctx.lineWidth = 2;
     ctx.strokeRect(bl.x, tr.y, tr.x - bl.x, bl.y - tr.y);
 
+    // 2b. Ridge, Hip Lines & Brick Gable Wall Highlight
+    this._drawRoofEnvelopeOverlays(ctx, widthX, lengthY, sol);
+
     // 3. Eaves Ventilation Exclusion Strips
     if (this.layers.eaves) {
       for (const er of sol.eavesRects || []) {
@@ -492,6 +521,11 @@ export class PlanRenderer2D {
     // 6. Loft Boards (underlayed beneath beam/support overlays or semi-transparent so structure shows!)
     if (this.layers.boards) {
       this._drawBoards(ctx, sol);
+    }
+
+    // 6b. Fixed Obstacles / Exclusions (Chimney, Tank Stand, Vertical Risers)
+    if (this.layers.exclusions) {
+      this._drawExclusions(ctx, p);
     }
 
     // 7. Cross-Beams
@@ -585,29 +619,93 @@ export class PlanRenderer2D {
       ctx.lineTo(this._width, s.y);
     }
     ctx.stroke();
+  }
 
-    // Subtle ridge line
-    const loft = this.project.loft || {};
-    if (loft.roofProfile !== 'mono-pitch') {
-      const axis = loft.ridgeAxis || 'y';
-      const rPos = loft.ridgePos ?? (axis === 'y' ? widthX * 0.5 : lengthY * 0.5);
-      ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+  _drawRoofEnvelopeOverlays(ctx, widthX, lengthY, sol) {
+    const ridgeInfo = sol.roofRidgeInfo || getRoofRidgeInfo(this.project.loft || {});
+    ctx.save();
+
+    if (ridgeInfo.ridgeSegment) {
+      const a = this.worldToScreen(ridgeInfo.ridgeSegment.x1, ridgeInfo.ridgeSegment.y1);
+      const b = this.worldToScreen(ridgeInfo.ridgeSegment.x2, ridgeInfo.ridgeSegment.y2);
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.45)';
+      ctx.lineWidth = 1.6;
       ctx.setLineDash([8, 6]);
       ctx.beginPath();
-      if (axis === 'y') {
-        const a = this.worldToScreen(rPos, 0);
-        const b = this.worldToScreen(rPos, lengthY);
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-      } else {
-        const a = this.worldToScreen(0, rPos);
-        const b = this.worldToScreen(widthX, rPos);
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (ridgeInfo.hipLines && ridgeInfo.hipLines.length > 0) {
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      for (const hl of ridgeInfo.hipLines) {
+        const a = this.worldToScreen(hl.x1, hl.y1);
+        const b = this.worldToScreen(hl.x2, hl.y2);
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
       }
       ctx.stroke();
       ctx.setLineDash([]);
     }
+
+    const drawEndEdge = (endKey, isGable) => {
+      let p1, p2, tx, ty, rot = 0;
+      if (endKey === 'x-min') {
+        p1 = this.worldToScreen(0, 0);
+        p2 = this.worldToScreen(0, lengthY);
+        tx = p1.x - 10;
+        ty = (p1.y + p2.y) * 0.5;
+        rot = -Math.PI / 2;
+      } else if (endKey === 'x-max') {
+        p1 = this.worldToScreen(widthX, 0);
+        p2 = this.worldToScreen(widthX, lengthY);
+        tx = p1.x + 12;
+        ty = (p1.y + p2.y) * 0.5;
+        rot = Math.PI / 2;
+      } else if (endKey === 'y-min') {
+        p1 = this.worldToScreen(0, 0);
+        p2 = this.worldToScreen(widthX, 0);
+        tx = (p1.x + p2.x) * 0.5;
+        ty = p1.y + 12;
+      } else {
+        p1 = this.worldToScreen(0, lengthY);
+        p2 = this.worldToScreen(widthX, lengthY);
+        tx = (p1.x + p2.x) * 0.5;
+        ty = p1.y - 10;
+      }
+
+      if (isGable) {
+        ctx.strokeStyle = '#991b1b';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(rot);
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.fillStyle = isGable ? '#991b1b' : '#1d4ed8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isGable ? 'BRICK GABLE WALL' : 'HIPPED EAVES', 0, 0);
+      ctx.restore();
+    };
+
+    for (const ge of ridgeInfo.gableEnds || []) {
+      drawEndEdge(ge, true);
+    }
+    for (const he of ridgeInfo.hipEnds || []) {
+      drawEndEdge(he, false);
+    }
+    ctx.restore();
   }
 
   _fillHatchRect(ctx, rect, fill, stroke, spacing = 10) {
@@ -922,20 +1020,114 @@ export class PlanRenderer2D {
     ctx.fillText('HATCH', tl.x + rw * 0.5, tl.y + rh * 0.5);
   }
 
+  _drawExclusions(ctx, project) {
+    for (const ez of project.exclusionZones || []) {
+      if (ez.enabled === false) continue;
+      const tl = this.worldToScreen(ez.x, ez.y + ez.h);
+      const br = this.worldToScreen(ez.x + ez.w, ez.y);
+      const rw = br.x - tl.x;
+      const rh = br.y - tl.y;
+      const kind = ez.kind || 'exclusion';
+
+      if (kind === 'chimney') {
+        this._fillHatchRect(ctx, ez, 'rgba(180, 83, 9, 0.22)', '#9a3412', 8);
+        ctx.strokeStyle = '#9a3412';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(tl.x, tl.y, rw, rh);
+      } else if (kind === 'tank-stand') {
+        this._fillHatchRect(ctx, ez, 'rgba(217, 119, 6, 0.16)', '#b45309', 10);
+        ctx.strokeStyle = '#b45309';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(tl.x, tl.y, rw, rh);
+      } else if (kind === 'riser') {
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.22)';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(tl.x, tl.y, rw, rh);
+        ctx.strokeRect(tl.x, tl.y, rw, rh);
+        // Twin vertical grey pipe circles inside riser footprint
+        const cy = tl.y + rh * 0.5;
+        const r = Math.max(3, Math.min(rw, rh) * 0.18);
+        for (const ox of [-r * 1.15, r * 1.15]) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(tl.x + rw * 0.5 + ox, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        this._fillHatchRect(ctx, ez, 'rgba(100, 116, 139, 0.15)', '#475569', 9);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(tl.x, tl.y, rw, rh);
+      }
+
+      if (rw > 24 && rh > 14) {
+        const shortLabel =
+          kind === 'chimney'
+            ? 'CHIMNEY'
+            : kind === 'tank-stand'
+              ? 'TANK STAND'
+              : kind === 'riser'
+                ? 'PIPES'
+                : (ez.label || 'EXCL').slice(0, 12).toUpperCase();
+        const lx = tl.x + rw * 0.5;
+        const ly = kind === 'riser' ? tl.y - 8 : tl.y + rh * 0.5;
+        ctx.save();
+        ctx.font = '700 8.5px system-ui, sans-serif';
+        const tw = ctx.measureText(shortLabel).width + 6;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.fillRect(lx - tw * 0.5, ly - 6, tw, 12);
+        ctx.fillStyle = kind === 'chimney' ? '#7c2d12' : kind === 'tank-stand' ? '#92400e' : '#334155';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(shortLabel, lx, ly);
+        ctx.restore();
+      }
+    }
+  }
+
   _drawServices(ctx, services) {
     for (const s of services) {
       if (s.enabled === false) continue;
       if (s.type === 'pipe' || s.type === 'cable') {
         const a = this.worldToScreen(s.x1 ?? s.x ?? 0, s.y1 ?? s.y ?? 0);
         const b = this.worldToScreen(s.x2 ?? s.x ?? 0, s.y2 ?? s.y ?? 0);
-        ctx.strokeStyle = s.type === 'pipe' ? '#0284c7' : '#ca8a04';
-        ctx.lineWidth = 3;
-        ctx.setLineDash(s.type === 'cable' ? [6, 4] : []);
+        if (s.type === 'pipe' && s.blocksBeams === true) {
+          const padPx = Math.max(6, (s.radius ?? 45) * 2 * this.scale);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(220, 38, 38, 0.35)';
+          ctx.lineWidth = padPx;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.strokeStyle =
+          s.type === 'pipe' ? (s.blocksBeams ? '#dc2626' : '#0284c7') : '#ca8a04';
+        ctx.lineWidth = s.blocksBeams ? 3.5 : 3;
+        ctx.setLineDash(s.type === 'cable' ? [6, 4] : s.blocksBeams ? [8, 3] : []);
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
         ctx.setLineDash([]);
+
+        if (this.scale >= 0.08 && s.label) {
+          const mx = (a.x + b.x) * 0.5;
+          const my = (a.y + b.y) * 0.5 - 8;
+          const tag = s.label.split('(')[0].trim();
+          ctx.save();
+          ctx.font = '600 8.5px system-ui, sans-serif';
+          ctx.fillStyle = s.blocksBeams ? '#b91c1c' : '#0369a1';
+          ctx.textAlign = 'center';
+          ctx.fillText(tag, mx, my);
+          ctx.restore();
+        }
       } else if (s.type === 'downlighter') {
         const p = this.worldToScreen(s.x, s.y);
         const r = Math.max(6, (s.radius ?? 75) * this.scale);
@@ -946,11 +1138,11 @@ export class PlanRenderer2D {
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-      } else if (s.type === 'tank' || s.type === 'boiler') {
-        const tl = this.worldToScreen(s.x, s.y + (s.h ?? 600));
-        const br = this.worldToScreen(s.x + (s.w ?? 600), s.y);
-        ctx.fillStyle = 'rgba(14, 165, 233, 0.18)';
-        ctx.strokeStyle = '#0369a1';
+      } else if (s.type === 'tank' || s.type === 'boiler' || s.type === 'riser') {
+        const tl = this.worldToScreen(s.x, s.y + (s.h ?? (s.type === 'riser' ? 180 : 600)));
+        const br = this.worldToScreen(s.x + (s.w ?? (s.type === 'riser' ? 180 : 600)), s.y);
+        ctx.fillStyle = s.type === 'riser' ? 'rgba(100, 116, 139, 0.24)' : 'rgba(14, 165, 233, 0.18)';
+        ctx.strokeStyle = s.type === 'riser' ? '#475569' : '#0369a1';
         ctx.lineWidth = 1.5;
         ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
         ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);

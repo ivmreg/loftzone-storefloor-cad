@@ -3,7 +3,7 @@
  * Interactive drag-to-orbit + scroll zoom to visually inspect diagonal & skylight clearances.
  */
 
-import { evaluateRoofHeight } from './engine.js';
+import { evaluateRoofHeight, getRoofRidgeInfo } from './engine.js';
 import { clamp } from './geometry.js';
 
 export class IsometricViewRenderer {
@@ -264,6 +264,66 @@ export class IsometricViewRenderer {
       );
     }
 
+    // 6b. Fixed Obstacles / Exclusions (Chimney, Tank Stand, Vertical Risers)
+    const drawPrism3D = (x0, y0, z0, x1, y1, z1, fill, stroke) => {
+      const top = [
+        { x: x0, y: y0, z: z1 },
+        { x: x1, y: y0, z: z1 },
+        { x: x1, y: y1, z: z1 },
+        { x: x0, y: y1, z: z1 },
+      ];
+      const bot = [
+        { x: x0, y: y0, z: z0 },
+        { x: x1, y: y0, z: z0 },
+        { x: x1, y: y1, z: z0 },
+        { x: x0, y: y1, z: z0 },
+      ];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        drawPoly3D([bot[i], bot[j], top[j], top[i]], fill, stroke, 1.1);
+      }
+      drawPoly3D(top, fill, stroke, 1.3);
+    };
+
+    for (const ez of p.exclusionZones || []) {
+      if (ez.enabled === false) continue;
+      const kind = ez.kind || 'exclusion';
+      if (kind === 'riser') {
+        const zTop = ez.heightMm ?? 1550;
+        const cy = ez.y + ez.h * 0.5;
+        const cx1 = ez.x + ez.w * 0.35;
+        const cx2 = ez.x + ez.w * 0.65;
+        drawLine3D({ x: cx1, y: cy, z: 0 }, { x: cx1, y: cy, z: zTop }, '#475569', 4);
+        drawLine3D({ x: cx2, y: cy, z: 0 }, { x: cx2, y: cy, z: zTop }, '#64748b', 4);
+      } else if (kind === 'chimney') {
+        const zRoofMid = evaluateRoofHeight(loft, ez.x + ez.w * 0.5, ez.y + ez.h * 0.5);
+        const zTop = Math.max(ez.heightMm ?? 2200, zRoofMid);
+        drawPrism3D(ez.x, ez.y, 0, ez.x + ez.w, ez.y + ez.h, zTop, 'rgba(180, 83, 9, 0.22)', '#9a3412');
+      } else if (kind === 'tank-stand') {
+        drawPrism3D(
+          ez.x,
+          ez.y,
+          0,
+          ez.x + ez.w,
+          ez.y + ez.h,
+          ez.heightMm ?? 1050,
+          'rgba(217, 119, 6, 0.20)',
+          '#b45309'
+        );
+      } else {
+        drawPrism3D(
+          ez.x,
+          ez.y,
+          0,
+          ez.x + ez.w,
+          ez.y + ez.h,
+          ez.heightMm ?? 1000,
+          'rgba(100, 116, 139, 0.16)',
+          '#475569'
+        );
+      }
+    }
+
     // 7. 3D Diagonal Struts
     for (const st of sol.expandedDiagonals || []) {
       drawLine3D(
@@ -290,7 +350,7 @@ export class IsometricViewRenderer {
       drawPoly3D(fr.roofCorners, 'rgba(56, 189, 248, 0.3)', '#0284c7', 2);
     }
 
-    // 9. Roof Wireframe Envelope
+    // 9. Roof Wireframe Envelope & Collar Ties
     const eavesCorners = [
       { x: 0, y: 0, z: evaluateRoofHeight(loft, 0, 0) },
       { x: widthX, y: 0, z: evaluateRoofHeight(loft, widthX, 0) },
@@ -302,28 +362,68 @@ export class IsometricViewRenderer {
       drawLine3D({ x: eavesCorners[i].x, y: eavesCorners[i].y, z: 0 }, eavesCorners[i], 'rgba(30, 41, 59, 0.25)', 1);
     }
 
-    if (loft.roofProfile === 'gable' || loft.roofProfile === 'hipped') {
-      const axis = loft.ridgeAxis || 'y';
-      const rPos = loft.ridgePos ?? (axis === 'y' ? widthX * 0.5 : lengthY * 0.5);
-      const rStart =
-        axis === 'y'
-          ? { x: rPos, y: 0, z: evaluateRoofHeight(loft, rPos, 0) }
-          : { x: 0, y: rPos, z: evaluateRoofHeight(loft, 0, rPos) };
-      const rEnd =
-        axis === 'y'
-          ? { x: rPos, y: lengthY, z: evaluateRoofHeight(loft, rPos, lengthY) }
-          : { x: widthX, y: rPos, z: evaluateRoofHeight(loft, widthX, rPos) };
-      drawLine3D(rStart, rEnd, '#334155', 1.8, [6, 4]);
-      if (axis === 'y') {
-        drawLine3D(eavesCorners[0], rStart, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[1], rStart, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[3], rEnd, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[2], rEnd, 'rgba(30, 41, 59, 0.45)', 1.2);
+    const ridgeInfo = sol.roofRidgeInfo || getRoofRidgeInfo(loft);
+    if (ridgeInfo.ridgeSegment) {
+      const rs = ridgeInfo.ridgeSegment;
+      drawLine3D({ x: rs.x1, y: rs.y1, z: rs.z1 }, { x: rs.x2, y: rs.y2, z: rs.z2 }, '#334155', 2, [6, 4]);
+    }
+    for (const hl of ridgeInfo.hipLines || []) {
+      drawLine3D({ x: hl.x1, y: hl.y1, z: hl.z1 }, { x: hl.x2, y: hl.y2, z: hl.z2 }, 'rgba(30, 41, 59, 0.55)', 1.5);
+    }
+
+    // Brick Gable Wall triangles
+    for (const ge of ridgeInfo.gableEnds || []) {
+      let cA, cB, peak;
+      if (ge === 'x-min') {
+        cA = eavesCorners[0];
+        cB = eavesCorners[3];
+        peak = ridgeInfo.ridgeSegment ? { x: ridgeInfo.ridgeSegment.x1, y: ridgeInfo.ridgeSegment.y1, z: ridgeInfo.ridgeSegment.z1 } : null;
+      } else if (ge === 'x-max') {
+        cA = eavesCorners[1];
+        cB = eavesCorners[2];
+        peak = ridgeInfo.ridgeSegment ? { x: ridgeInfo.ridgeSegment.x2, y: ridgeInfo.ridgeSegment.y2, z: ridgeInfo.ridgeSegment.z2 } : null;
+      } else if (ge === 'y-min') {
+        cA = eavesCorners[0];
+        cB = eavesCorners[1];
+        peak = ridgeInfo.ridgeSegment ? { x: ridgeInfo.ridgeSegment.x1, y: ridgeInfo.ridgeSegment.y1, z: ridgeInfo.ridgeSegment.z1 } : null;
       } else {
-        drawLine3D(eavesCorners[0], rStart, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[3], rStart, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[1], rEnd, 'rgba(30, 41, 59, 0.45)', 1.2);
-        drawLine3D(eavesCorners[2], rEnd, 'rgba(30, 41, 59, 0.45)', 1.2);
+        cA = eavesCorners[3];
+        cB = eavesCorners[2];
+        peak = ridgeInfo.ridgeSegment ? { x: ridgeInfo.ridgeSegment.x2, y: ridgeInfo.ridgeSegment.y2, z: ridgeInfo.ridgeSegment.z2 } : null;
+      }
+      if (peak) {
+        drawPoly3D(
+          [{ x: cA.x, y: cA.y, z: 0 }, { x: cB.x, y: cB.y, z: 0 }, cB, peak, cA],
+          'rgba(153, 27, 27, 0.08)',
+          '#991b1b',
+          1.6
+        );
+      }
+    }
+
+    // Horizontal Collar Tie Bars
+    if (loft.collarTieEnabled && Number(loft.collarTieHeight) > 0) {
+      const collarZ = Number(loft.collarTieHeight);
+      const axis = loft.ridgeAxis || 'x';
+      const ridgeSpan = axis === 'x' ? widthX : lengthY;
+      const crossSpan = axis === 'x' ? lengthY : widthX;
+      for (const frac of [0.22, 0.42, 0.62, 0.8]) {
+        const rCoord = ridgeSpan * frac;
+        let c0 = null;
+        let c1 = null;
+        for (let i = 0; i <= 40; i++) {
+          const s = (i / 40) * crossSpan;
+          const rz = axis === 'x' ? evaluateRoofHeight(loft, rCoord, s) : evaluateRoofHeight(loft, s, rCoord);
+          if (rz >= collarZ) {
+            if (c0 === null) c0 = s;
+            c1 = s;
+          }
+        }
+        if (c0 !== null && c1 !== null && c1 - c0 > 120) {
+          const pA = axis === 'x' ? { x: rCoord, y: c0, z: collarZ } : { x: c0, y: rCoord, z: collarZ };
+          const pB = axis === 'x' ? { x: rCoord, y: c1, z: collarZ } : { x: c1, y: rCoord, z: collarZ };
+          drawLine3D(pA, pB, 'rgba(161, 98, 7, 0.85)', 2.5);
+        }
       }
     }
 
