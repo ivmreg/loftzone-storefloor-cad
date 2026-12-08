@@ -252,6 +252,26 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     bom.existingFloor?.totalAreaM2 > 0
       ? ` | Existing Floor: <strong>${bom.existingFloor.totalAreaM2.toFixed(2)} m²</strong> (excluded)`
       : '';
+  const plankSplitMeta = bom.boards.splitPlankCounts
+    ? ` | Planks: <strong>${bom.boards.wholePlanksCount} whole + ${bom.boards.cutPlanksCount} cut</strong>`
+    : '';
+  const wholeSheetsPurchased = bom.boards.includeBoards
+    ? bom.boards.cutStockSheets === 0
+      ? bom.boards.purchased
+      : Math.min(bom.boards.purchased, bom.boards.wholeStockSheets)
+    : 0;
+  const cutSheetsPurchased = bom.boards.includeBoards
+    ? Math.max(0, bom.boards.purchased - wholeSheetsPurchased)
+    : bom.boards.cutStockSheets;
+  const wholePrintQty = bom.boards.includeBoards
+    ? bom.boards.wholePlanksCount === wholeSheetsPurchased
+      ? String(bom.boards.wholePlanksCount)
+      : `${bom.boards.wholePlanksCount} (${wholeSheetsPurchased} sht)`
+    : `${bom.boards.wholePlanksCount} (0 buy)`;
+  const boardPrintRows = bom.boards.splitPlankCounts
+    ? `<tr><td>${escapeHtml(bom.boards.spec.shortName)} — Whole Planks (Uncut ${bom.boards.spec.length}×${bom.boards.spec.laidWidth} mm)</td><td class="num">${wholePrintQty}</td><td class="num">£${bom.boards.unitPrice.toFixed(2)}</td><td class="num">£${bom.boards.wholeCost.toFixed(2)}</td></tr>
+           <tr><td>${escapeHtml(bom.boards.spec.shortName)} — Cut / Notched Planks (${bom.boards.cutPlanksCount} cut → ${bom.boards.cutStockSheets} stock${bom.boards.cutOffcutsReused > 0 ? `, ${bom.boards.cutOffcutsReused} offcuts reused` : ''}${bom.boards.cutStockSheets > 0 && bom.boards.extraPackAndSpareSheets > 0 ? ` + ${bom.boards.extraPackAndSpareSheets} pk/sp` : ''})</td><td class="num">${bom.boards.cutPlanksCount === cutSheetsPurchased ? bom.boards.cutPlanksCount : `${bom.boards.cutPlanksCount} (${cutSheetsPurchased} sht)`}</td><td class="num">£${bom.boards.unitPrice.toFixed(2)}</td><td class="num">£${bom.boards.cutCost.toFixed(2)}</td></tr>`
+    : `<tr><td>${escapeHtml(bom.boards.spec.shortName)} (${bom.boards.packsNeeded} × pack of ${bom.boards.packSize}, ${bom.boards.wastePct}% waste)</td><td class="num">${bom.boards.purchased}</td><td class="num">£${bom.boards.unitPrice.toFixed(2)}</td><td class="num">£${bom.boards.cost.toFixed(2)}</td></tr>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -281,7 +301,7 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     System: <strong>${escapeHtml(solution.supportPreset)} (${solution.supportHeight} mm)</strong> |
     Deck Top: <strong>${solution.deckTop} mm</strong> |
     Board: <strong>${escapeHtml(bom.boards.spec.name)}</strong> |
-    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>${collarMeta}${existingMeta}
+    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>${collarMeta}${existingMeta}${plankSplitMeta}
   </div>
 
   <h2>Dimensioned 2D Plan</h2>
@@ -296,7 +316,7 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
           <tr><td>1.2m Cross-Beams (${bom.crossBeams.placed} placed; ${bom.crossBeams.offcutsReused} offcuts reused)</td><td class="num">${bom.crossBeams.purchased}</td><td class="num">£${bom.crossBeams.unitPrice.toFixed(2)}</td><td class="num">£${bom.crossBeams.cost.toFixed(2)}</td></tr>
           <tr><td>${escapeHtml(bom.triSupports.label)}</td><td class="num">${bom.triSupports.purchased}</td><td class="num">£${bom.triSupports.unitPrice.toFixed(2)}</td><td class="num">£${bom.triSupports.cost.toFixed(2)}</td></tr>
           <tr><td>${escapeHtml(bom.uniSupports.label)}</td><td class="num">${bom.uniSupports.purchased}</td><td class="num">£${bom.uniSupports.unitPrice.toFixed(2)}</td><td class="num">£${bom.uniSupports.cost.toFixed(2)}</td></tr>
-          <tr><td>${escapeHtml(bom.boards.spec.shortName)} (${bom.boards.packsNeeded} × pack of ${bom.boards.packSize}, ${bom.boards.wastePct}% waste)</td><td class="num">${bom.boards.purchased}</td><td class="num">£${bom.boards.unitPrice.toFixed(2)}</td><td class="num">£${bom.boards.cost.toFixed(2)}</td></tr>
+          ${boardPrintRows}
           <tr><td>4×40mm Wood Screws (${bom.screws.totalScrews} req: ${bom.screws.subframeScrews} subframe + ${bom.screws.boardScrews} board)</td><td class="num">${bom.screws.boxesNeeded} box</td><td class="num">£${bom.screws.unitPrice.toFixed(2)}</td><td class="num">£${bom.screws.cost.toFixed(2)}</td></tr>
           <tr><td>Safety Kerb Timber (${bom.kerb.heightMm}mm upstand)</td><td class="num">${bom.kerb.linearM.toFixed(2)} m</td><td class="num">£${bom.kerb.unitPricePerM.toFixed(2)}</td><td class="num">£${bom.kerb.cost.toFixed(2)}</td></tr>
           <tr><td>Subtotal</td><td></td><td></td><td class="num">£${bom.costing.subtotal.toFixed(2)}</td></tr>

@@ -20,6 +20,7 @@ import {
   packCutBeamsFFD,
 } from '../src/solver.js';
 import { computeBOM } from '../src/bom.js';
+import { buildWorkshopSheetHTML } from '../src/exportPrint.js';
 import {
   cloneProject,
   CLEAN_BASELINE_48X36,
@@ -485,6 +486,57 @@ test('14. Snap-to-Planks, Snap-to-Joists & Optimal Board Offset X', () => {
   const solOpt = solveProject(pOpt);
   assert.ok(solOpt.thinPlanks.length < solZero.thinPlanks.length);
 });
+
+test('15. Split Whole Planks vs Cut Planks Counts, Stock Sheets, Costs & Workshop Sheet', () => {
+  // Case A: Clean Baseline (all uncut full sheets)
+  const clean = cloneProject(CLEAN_BASELINE_48X36);
+  const solClean = solveProject(clean);
+  const bomClean = computeBOM(clean, solClean);
+
+  assert.equal(bomClean.boards.splitPlankCounts, true);
+  assert.equal(bomClean.boards.wholePlanksCount, bomClean.boards.laidCount);
+  assert.equal(bomClean.boards.cutPlanksCount, 0);
+  assert.equal(bomClean.boards.cutStockSheets, 0);
+  assert.equal(bomClean.boards.wholeCost, bomClean.boards.cost);
+  assert.equal(bomClean.boards.cutCost, 0);
+
+  // Case B: MY_REAL_LOFT (mix of whole drop-in planks and cut/notched planks)
+  const real = cloneProject(MY_REAL_LOFT);
+  const solReal = solveProject(real);
+  const bomReal = computeBOM(real, solReal);
+
+  assert.ok(bomReal.boards.wholePlanksCount > 0);
+  assert.ok(bomReal.boards.cutPlanksCount > 0);
+  assert.equal(
+    bomReal.boards.wholePlanksCount + bomReal.boards.cutPlanksCount,
+    bomReal.boards.laidCount
+  );
+  assert.equal(
+    bomReal.boards.wholeStockSheets + bomReal.boards.cutStockSheets,
+    bomReal.boards.netSheetsNeeded
+  );
+  assert.equal(
+    Number((bomReal.boards.wholeCost + bomReal.boards.cutCost).toFixed(2)),
+    bomReal.boards.cost
+  );
+  const cb = bomReal.boards.cutBreakdown;
+  assert.equal(
+    cb.rippedOnly + cb.shortenedOnly + cb.rippedAndShortened + cb.notchedOnly,
+    bomReal.boards.cutPlanksCount
+  );
+
+  // Workshop Sheet shows separate rows when enabled, single row when toggled off
+  const htmlSplit = buildWorkshopSheetHTML(real, solReal, bomReal);
+  assert.ok(htmlSplit.includes('Whole Planks'));
+  assert.ok(htmlSplit.includes('Cut / Notched Planks'));
+
+  real.system.splitPlankCounts = false;
+  const bomCombined = computeBOM(real, solReal);
+  assert.equal(bomCombined.boards.splitPlankCounts, false);
+  const htmlCombined = buildWorkshopSheetHTML(real, solReal, bomCombined);
+  assert.ok(!htmlCombined.includes('Whole Planks (Uncut'));
+});
+
 
 
 

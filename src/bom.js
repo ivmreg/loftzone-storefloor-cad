@@ -10,22 +10,38 @@ function roundMoney(v) {
 }
 
 /**
- * Computes exact stock board sheets required using 1D FFD packing for shortened/ripped boards.
+ * Computes exact stock board sheets required using 1D FFD packing for shortened/ripped boards,
+ * and separates uncut whole planks from cut/notched planks.
  */
 function calculateStockBoards(boards, boardSpec, kerfMm = 3) {
   const fullW = boardSpec.laidWidth;
   const fullL = boardSpec.length;
 
-  let fullCount = 0;
+  let wholeCount = 0;
+  let notchedOnlyCount = 0;
+  let rippedOnlyCount = 0;
+  let shortenedOnlyCount = 0;
+  let rippedAndShortenedCount = 0;
+
   const lengthCuts = [];
   const widthRips = [];
 
   for (const b of boards) {
     if (!b.isRipped && !b.isShortened) {
-      fullCount += 1;
+      if (b.isNotched) {
+        notchedOnlyCount += 1;
+      } else {
+        wholeCount += 1;
+      }
     } else if (!b.isRipped && b.isShortened) {
+      shortenedOnlyCount += 1;
       lengthCuts.push(b.h);
     } else {
+      if (b.isShortened) {
+        rippedAndShortenedCount += 1;
+      } else {
+        rippedOnlyCount += 1;
+      }
       widthRips.push({ w: b.w, h: b.h });
     }
   }
@@ -68,7 +84,24 @@ function calculateStockBoards(boards, boardSpec, kerfMm = 3) {
     }
   }
 
-  return fullCount + lengthBins.length + ripBins.length;
+  const cutCount = boards.length - wholeCount;
+  const wholeStockSheets = wholeCount;
+  const cutStockSheets = notchedOnlyCount + lengthBins.length + ripBins.length;
+  const totalNetSheets = wholeStockSheets + cutStockSheets;
+  const cutOffcutsReused = Math.max(0, cutCount - cutStockSheets);
+
+  return {
+    totalNetSheets,
+    wholeCount,
+    cutCount,
+    wholeStockSheets,
+    cutStockSheets,
+    cutOffcutsReused,
+    rippedOnlyCount,
+    shortenedOnlyCount,
+    rippedAndShortenedCount,
+    notchedOnlyCount,
+  };
 }
 
 /**
@@ -83,6 +116,7 @@ export function computeBOM(project, solution) {
   const spareSupportsCount = includeSpares ? Number(sys.spareSupports ?? 2) : 0;
   const spareBoardsCount = includeSpares ? Number(sys.spareBoards ?? 1) : 0;
   const includeBoards = sys.includeBoardsInBOM !== false;
+  const splitPlankCounts = sys.splitPlankCounts !== false;
 
   // 1. Cross-Beams
   const crossBeamsPlaced = beams.length;
@@ -108,12 +142,29 @@ export function computeBOM(project, solution) {
 
   // 3. Boards
   const boardsLaid = boards.length;
-  const boardsNeededNet = calculateStockBoards(boards, boardSpec, config.crossBeam.sawKerfMm);
+  const stockInfo = calculateStockBoards(boards, boardSpec, config.crossBeam.sawKerfMm);
+  const boardsNeededNet = stockInfo.totalNetSheets;
   const boardsTarget = includeBoards ? boardsNeededNet + (boardsLaid > 0 ? spareBoardsCount : 0) : 0;
   const packSize = boardSpec.packSize;
   const packsNeeded = boardsTarget > 0 ? Math.ceil(boardsTarget / packSize) : 0;
   const boardsPurchased = packsNeeded * packSize;
   const boardCost = roundMoney(packsNeeded * boardSpec.packPrice);
+  const extraPackAndSpareSheets = includeBoards ? Math.max(0, boardsPurchased - boardsNeededNet) : 0;
+  const wholeSheetsPurchased =
+    includeBoards && boardsPurchased > 0
+      ? stockInfo.cutStockSheets === 0
+        ? boardsPurchased
+        : Math.min(boardsPurchased, stockInfo.wholeStockSheets)
+      : 0;
+  const cutSheetsPurchased = includeBoards ? Math.max(0, boardsPurchased - wholeSheetsPurchased) : 0;
+  const wholeCost =
+    includeBoards && boardsPurchased > 0
+      ? stockInfo.cutStockSheets === 0
+        ? boardCost
+        : roundMoney(Math.min(boardCost, wholeSheetsPurchased * boardSpec.unitPrice))
+      : 0;
+  const cutCost =
+    includeBoards && boardsPurchased > 0 ? roundMoney(Math.max(0, boardCost - wholeCost)) : 0;
 
   const singleBoardLaidAreaM2 = (boardSpec.laidWidth * boardSpec.length) / 1e6;
   const netBoardedAreaM2 =
@@ -239,7 +290,14 @@ export function computeBOM(project, solution) {
     boards: {
       spec: boardSpec,
       includeBoards,
+      splitPlankCounts,
       laidCount: boardsLaid,
+      wholePlanksCount: stockInfo.wholeCount,
+      cutPlanksCount: stockInfo.cutCount,
+      wholeStockSheets: stockInfo.wholeStockSheets,
+      cutStockSheets: stockInfo.cutStockSheets,
+      cutOffcutsReused: stockInfo.cutOffcutsReused,
+      extraPackAndSpareSheets,
       netSheetsNeeded: boardsNeededNet,
       spares: boardsLaid > 0 ? spareBoardsCount : 0,
       packSize,
@@ -248,6 +306,14 @@ export function computeBOM(project, solution) {
       unitPrice: boardSpec.unitPrice,
       packPrice: boardSpec.packPrice,
       cost: boardCost,
+      wholeCost,
+      cutCost,
+      cutBreakdown: {
+        rippedOnly: stockInfo.rippedOnlyCount,
+        shortenedOnly: stockInfo.shortenedOnlyCount,
+        rippedAndShortened: stockInfo.rippedAndShortenedCount,
+        notchedOnly: stockInfo.notchedOnlyCount,
+      },
       netBoardedAreaM2,
       purchasedBoardAreaM2: roundMoney(purchasedBoardAreaM2),
       wastePct,

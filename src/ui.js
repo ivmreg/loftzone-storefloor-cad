@@ -1799,6 +1799,59 @@ class LoftCADApp {
 
     const existingTotalM2 = bom.existingFloor?.totalAreaM2 || 0;
     const avoidedThin = bom.boards.skippedThinPlanksCount || 0;
+    const splitPlanks = bom.boards.splitPlankCounts;
+    const cb = bom.boards.cutBreakdown || {};
+    const cutParts = [];
+    if (cb.rippedOnly) cutParts.push(`${cb.rippedOnly} rip`);
+    if (cb.shortenedOnly) cutParts.push(`${cb.shortenedOnly} trim`);
+    if (cb.rippedAndShortened) cutParts.push(`${cb.rippedAndShortened} rip+trim`);
+    if (cb.notchedOnly) cutParts.push(`${cb.notchedOnly} notch`);
+    const cutBreakdownStr = cutParts.join(', ');
+    const wholeSheetsPurchased = bom.boards.includeBoards
+      ? bom.boards.cutStockSheets === 0
+        ? bom.boards.purchased
+        : Math.min(bom.boards.purchased, bom.boards.wholeStockSheets)
+      : 0;
+    const cutSheetsPurchased = bom.boards.includeBoards
+      ? Math.max(0, bom.boards.purchased - wholeSheetsPurchased)
+      : bom.boards.cutStockSheets;
+    const cutQtyDisplay =
+      bom.boards.cutPlanksCount === cutSheetsPurchased
+        ? String(bom.boards.cutPlanksCount)
+        : `${bom.boards.cutPlanksCount} (${cutSheetsPurchased} sht)`;
+    const wholeQtyDisplay = bom.boards.includeBoards
+      ? bom.boards.wholePlanksCount === wholeSheetsPurchased
+        ? String(bom.boards.wholePlanksCount)
+        : `${bom.boards.wholePlanksCount} (${wholeSheetsPurchased} sht)`
+      : `${bom.boards.wholePlanksCount} (0 buy)`;
+
+    const boardsRowsHtml = splitPlanks
+      ? `
+              <tr>
+                <td>
+                  ${bom.boards.spec.shortName} — Whole Planks<br/>
+                  <span class="hint-text">Uncut full sheets (${bom.boards.spec.length}×${bom.boards.spec.laidWidth} mm)${bom.boards.cutStockSheets === 0 && bom.boards.extraPackAndSpareSheets > 0 ? ` + ${bom.boards.extraPackAndSpareSheets} pk/sp` : ''}</span>
+                </td>
+                <td class="num">${wholeQtyDisplay}</td>
+                <td class="num">£${bom.boards.wholeCost.toFixed(2)}</td>
+              </tr>
+              <tr>
+                <td>
+                  ${bom.boards.spec.shortName} — Cut Planks<br/>
+                  <span class="hint-text">${bom.boards.cutPlanksCount} cut (${cutBreakdownStr || '0'}) → ${bom.boards.cutStockSheets} stock${bom.boards.cutOffcutsReused > 0 ? `, ${bom.boards.cutOffcutsReused} reused` : ''}${bom.boards.cutStockSheets > 0 && bom.boards.extraPackAndSpareSheets > 0 ? ` + ${bom.boards.extraPackAndSpareSheets} pk/sp` : ''}${avoidedThin > 0 ? ` • ${avoidedThin} thin avoided` : ''}</span>
+                </td>
+                <td class="num">${cutQtyDisplay}</td>
+                <td class="num">£${bom.boards.cutCost.toFixed(2)}</td>
+              </tr>`
+      : `
+              <tr>
+                <td>
+                  ${bom.boards.spec.shortName}<br/>
+                  <span class="hint-text">${bom.boards.laidCount} laid | ${bom.boards.packsNeeded}×${bom.boards.packSize}pk (${bom.boards.wastePct}% waste)${avoidedThin > 0 ? ` • ${avoidedThin} thin cut(s) avoided` : ''}</span>
+                </td>
+                <td class="num">${bom.boards.purchased}</td>
+                <td class="num">£${bom.boards.cost.toFixed(2)}</td>
+              </tr>`;
 
     pane.innerHTML = `
       <div class="kpi-strip">
@@ -1821,6 +1874,23 @@ class LoftCADApp {
         </div>
       </div>
 
+      ${
+        splitPlanks
+          ? `<div class="kpi-strip" style="margin-top:-4px;">
+              <div class="kpi-box">
+                <div class="kpi-label">Whole Planks</div>
+                <div class="kpi-val">${bom.boards.wholePlanksCount}</div>
+                <div class="hint-text">Uncut drop-in sheets</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Cut Planks</div>
+                <div class="kpi-val">${bom.boards.cutPlanksCount}</div>
+                <div class="hint-text">${cutBreakdownStr || 'None'} • ${bom.boards.cutStockSheets} stock</div>
+              </div>
+            </div>`
+          : ''
+      }
+
       <div class="section-group">
         <div class="section-header">
           <span>Bill of Materials</span>
@@ -1831,6 +1901,9 @@ class LoftCADApp {
         <div class="section-body">
           <label class="check-label" style="font-size:11.5px;">
             <input type="checkbox" id="chkIncludeBoards" ${sys.includeBoardsInBOM !== false ? 'checked' : ''} /> Include Loft Boards in Order &amp; Pallet
+          </label>
+          <label class="check-label" style="font-size:11.5px;">
+            <input type="checkbox" id="chkSplitPlankCounts" ${splitPlanks ? 'checked' : ''} /> Count Whole &amp; Cut Planks Separately
           </label>
 
           <table class="bom-table">
@@ -1862,14 +1935,7 @@ class LoftCADApp {
                 <td class="num">${bom.uniSupports.purchased}</td>
                 <td class="num">£${bom.uniSupports.cost.toFixed(2)}</td>
               </tr>
-              <tr>
-                <td>
-                  ${bom.boards.spec.shortName}<br/>
-                  <span class="hint-text">${bom.boards.laidCount} laid | ${bom.boards.packsNeeded}×${bom.boards.packSize}pk (${bom.boards.wastePct}% waste)${avoidedThin > 0 ? ` • ${avoidedThin} thin cut(s) avoided` : ''}</span>
-                </td>
-                <td class="num">${bom.boards.purchased}</td>
-                <td class="num">£${bom.boards.cost.toFixed(2)}</td>
-              </tr>
+              ${boardsRowsHtml}
               <tr>
                 <td>
                   4×40mm Screws (200/box)<br/>
@@ -1946,6 +2012,12 @@ class LoftCADApp {
     document.getElementById('chkIncludeBoards').addEventListener('change', (ev) => {
       this._pushUndo();
       sys.includeBoardsInBOM = ev.target.checked;
+      this.recomputeAndRender({ rebuildLeft: false, rebuildRight: true });
+    });
+
+    document.getElementById('chkSplitPlankCounts').addEventListener('change', (ev) => {
+      this._pushUndo();
+      sys.splitPlankCounts = ev.target.checked;
       this.recomputeAndRender({ rebuildLeft: false, rebuildRight: true });
     });
   }
