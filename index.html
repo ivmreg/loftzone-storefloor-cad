@@ -65,12 +65,18 @@
 
         <div class="view-group" id="planTools">
           <button class="btn btn-sm active" data-tool="select">Select / Drag</button>
+          <button class="btn btn-sm btn-existing" data-tool="draw-existing" title="Click and drag on the 2D plan to mark existing flooring (no StoreFloor needed)">+ Existing Floor</button>
           <button class="btn btn-sm" data-tool="pan">Pan</button>
           <button class="btn btn-sm" data-tool="measure">Measure</button>
           <button class="btn btn-sm" id="btnFitView">Fit</button>
           <label class="layer-chip" style="margin-left:4px;">
-            <input type="checkbox" id="chkSnap" checked /> Snap
+            <input type="checkbox" id="chkSnap" checked /> Snap:
           </label>
+          <select id="selSnapMode" class="select-compact" style="height:24px;font-size:11px;" title="Snap target for drawing and dragging">
+            <option value="plank">Planks &amp; Beams</option>
+            <option value="joist">Joists &amp; Beams</option>
+            <option value="grid50">50 mm Grid</option>
+          </select>
         </div>
 
         <div class="view-group">
@@ -91,6 +97,10 @@
           <canvas id="canvasPlan"></canvas>
           <div class="pane-overlay-top">
             <span class="pane-badge">2D CAD Plan (Z = 0 to Deck Top)</span>
+          </div>
+          <div class="draw-mode-banner hidden" id="drawModeBanner">
+            <span>Draw Existing Floor: click &amp; drag a rectangle on the plan (Shift = freehand, Esc = done)</span>
+            <button class="btn btn-sm" id="btnDrawDone">Done</button>
           </div>
           <div class="cursor-hud" id="cursorHud">X: — | Y: — | Z_roof: — | Clear: —</div>
         </div>

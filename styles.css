@@ -188,6 +188,13 @@ input {
   font-weight: 600;
 }
 
+.btn-existing.active {
+  background: #fef3c7;
+  border-color: #b45309;
+  color: #92400e;
+  font-weight: 600;
+}
+
 .select-compact,
 .input-compact {
   height: 28px;
@@ -527,6 +534,28 @@ select:focus {
   font-weight: 600;
   color: var(--ink);
   box-shadow: var(--shadow-sm);
+}
+
+.draw-mode-banner {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 251, 235, 0.96);
+  border: 1px solid #f59e0b;
+  color: #78350f;
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.draw-mode-banner.hidden {
+  display: none;
 }
 
 .cursor-hud {

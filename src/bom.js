@@ -251,7 +251,14 @@ export function computeBOM(project, solution) {
       netBoardedAreaM2,
       purchasedBoardAreaM2: roundMoney(purchasedBoardAreaM2),
       wastePct,
+      skippedThinPlanksCount: (solution.skippedThinPlanks || []).length,
+      thinPlanksCount: (solution.thinPlanks || []).length,
       cutAndNotchSchedule: boardCutSchedule,
+    },
+    existingFloor: {
+      count: (solution.existingFloorZones || []).length,
+      totalAreaM2: solution.existingFloorAreaM2 || 0,
+      savedDeckAreaM2: solution.existingFloorSavedDeckM2 || 0,
     },
     screws: {
       subframeScrews,

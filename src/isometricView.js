@@ -192,6 +192,50 @@ export class IsometricViewRenderer {
       }
     }
 
+    const drawPrism3D = (x0, y0, z0, x1, y1, z1, fill, stroke) => {
+      const top = [
+        { x: x0, y: y0, z: z1 },
+        { x: x1, y: y0, z: z1 },
+        { x: x1, y: y1, z: z1 },
+        { x: x0, y: y1, z: z1 },
+      ];
+      const bot = [
+        { x: x0, y: y0, z: z0 },
+        { x: x1, y: y0, z: z0 },
+        { x: x1, y: y1, z: z0 },
+        { x: x0, y: y1, z: z0 },
+      ];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        drawPoly3D([bot[i], bot[j], top[j], top[i]], fill, stroke, 1.1);
+      }
+      drawPoly3D(top, fill, stroke, 1.3);
+    };
+
+    // 1b. Existing Flooring Zones (low planks directly over joists at Z=0..heightMm)
+    for (const ef of p.existingFloorZones || []) {
+      if (ef.enabled === false) continue;
+      const efTop = Math.max(18, ef.heightMm ?? 22);
+      drawPrism3D(
+        ef.x,
+        ef.y,
+        0,
+        ef.x + ef.w,
+        ef.y + ef.h,
+        efTop,
+        'rgba(148, 163, 184, 0.42)',
+        '#475569'
+      );
+      for (let px = ef.x + 160; px < ef.x + ef.w - 40; px += 160) {
+        drawLine3D(
+          { x: px, y: ef.y, z: efTop },
+          { x: px, y: ef.y + ef.h, z: efTop },
+          'rgba(71, 85, 105, 0.45)',
+          0.9
+        );
+      }
+    }
+
     // 2. Supports (0 -> supportHeight)
     const supH = sol.supportHeight;
     for (const s of sol.supports || []) {
@@ -265,26 +309,6 @@ export class IsometricViewRenderer {
     }
 
     // 6b. Fixed Obstacles / Exclusions (Chimney, Tank Stand, Vertical Risers)
-    const drawPrism3D = (x0, y0, z0, x1, y1, z1, fill, stroke) => {
-      const top = [
-        { x: x0, y: y0, z: z1 },
-        { x: x1, y: y0, z: z1 },
-        { x: x1, y: y1, z: z1 },
-        { x: x0, y: y1, z: z1 },
-      ];
-      const bot = [
-        { x: x0, y: y0, z: z0 },
-        { x: x1, y: y0, z: z0 },
-        { x: x1, y: y1, z: z0 },
-        { x: x0, y: y1, z: z0 },
-      ];
-      for (let i = 0; i < 4; i++) {
-        const j = (i + 1) % 4;
-        drawPoly3D([bot[i], bot[j], top[j], top[i]], fill, stroke, 1.1);
-      }
-      drawPoly3D(top, fill, stroke, 1.3);
-    };
-
     for (const ez of p.exclusionZones || []) {
       if (ez.enabled === false) continue;
       const kind = ez.kind || 'exclusion';

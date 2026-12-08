@@ -6,7 +6,47 @@
  */
 
 import { evaluateRoofHeight, evaluateEffectiveCeilingHeight, getRoofRidgeInfo } from './engine.js';
-import { clamp } from './geometry.js';
+import { clamp, polygonBBox } from './geometry.js';
+
+function slicePolygonIntervals(poly, axis, pos) {
+  if (!poly || poly.length < 3) return [];
+  const bb = polygonBBox(poly);
+  if (axis === 'y') {
+    if (pos < bb.minY - 1 || pos > bb.maxY + 1) return [];
+    const py = clamp(pos, bb.minY + 0.5, bb.maxY - 0.5);
+    const xs = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      if ((a.y <= py && b.y > py) || (b.y <= py && a.y > py)) {
+        xs.push(a.x + ((py - a.y) / (b.y - a.y)) * (b.x - a.x));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] - xs[i] > 1) out.push([xs[i], xs[i + 1]]);
+    }
+    return out;
+  } else {
+    if (pos < bb.minX - 1 || pos > bb.maxX + 1) return [];
+    const px = clamp(pos, bb.minX + 0.5, bb.maxX - 0.5);
+    const ys = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      if ((a.x <= px && b.x > px) || (b.x <= px && a.x > px)) {
+        ys.push(a.y + ((px - a.x) / (b.x - a.x)) * (b.y - a.y));
+      }
+    }
+    ys.sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i + 1 < ys.length; i += 2) {
+      if (ys[i + 1] - ys[i] > 1) out.push([ys[i], ys[i + 1]]);
+    }
+    return out;
+  }
+}
 
 export class SectionViewRenderer {
   constructor(canvas) {
@@ -216,16 +256,45 @@ export class SectionViewRenderer {
       }
     }
 
+    // 4b. Existing Flooring Zones (directly over joists Z = 0..heightMm)
+    for (const ef of p.existingFloorZones || []) {
+      if (ef.enabled === false) continue;
+      const orthoMin = axis === 'y' ? ef.y : ef.x;
+      const orthoMax = axis === 'y' ? ef.y + ef.h : ef.x + ef.w;
+      if (slicePos < orthoMin - 120 || slicePos > orthoMax + 120) continue;
+
+      const h0 = axis === 'y' ? ef.x : ef.y;
+      const h1 = axis === 'y' ? ef.x + ef.w : ef.y + ef.h;
+      const sx0 = toSX(h0);
+      const sw = Math.max(4, (h1 - h0) * scale);
+      const efH = Math.max(15, ef.heightMm ?? 22);
+      const yTop = toSY(efH);
+      const yBot = toSY(0);
+      const inSlice = slicePos >= orthoMin && slicePos <= orthoMax;
+
+      ctx.save();
+      ctx.globalAlpha = inSlice ? 0.92 : 0.4;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(sx0, yTop, sw, Math.max(3, yBot - yTop));
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(sx0, yTop, sw, Math.max(3, yBot - yTop));
+      if (sw > 45) {
+        ctx.fillStyle = '#334155';
+        ctx.font = '700 8.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`EXISTING (${Math.round(efH)}mm)`, sx0 + sw * 0.5, yTop - 4);
+      }
+      ctx.restore();
+    }
+
     // 5. Loft Boards (18 mm at [supH .. deckTop]) along slice
     const boardIntervals = [];
     for (const b of sol.boards || []) {
-      if (axis === 'y') {
-        if (slicePos >= b.y - 1 && slicePos <= b.y + b.h + 1) {
-          boardIntervals.push([b.x, b.x + b.w]);
-        }
-      } else {
-        if (slicePos >= b.x - 1 && slicePos <= b.x + b.w + 1) {
-          boardIntervals.push([b.y, b.y + b.h]);
+      for (const sp of b.solidPolygons || []) {
+        const segs = slicePolygonIntervals(sp, axis, slicePos);
+        for (const seg of segs) {
+          boardIntervals.push(seg);
         }
       }
     }

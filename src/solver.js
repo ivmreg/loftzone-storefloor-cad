@@ -11,6 +11,7 @@ import {
   polygonArea,
   polygonBBox,
   polygonCentroid,
+  pointInPolygon,
   ensureCCW,
   expandConvexPolygon,
   clipPolygonByConvex,
@@ -34,6 +35,114 @@ import {
   computeSkylightFrustum,
   computeHeadroomContours,
 } from './engine.js';
+
+function mergeSlotPiecesVerticalFirst(rawPieces) {
+  if (!rawPieces || rawPieces.length <= 1) {
+    return (rawPieces || []).map((p) => ({ ...p }));
+  }
+  const xsRaw = [];
+  const ysRaw = [];
+  for (const r of rawPieces) {
+    xsRaw.push(r.x, r.x + r.w);
+    ysRaw.push(r.y, r.y + r.h);
+  }
+  xsRaw.sort((a, b) => a - b);
+  ysRaw.sort((a, b) => a - b);
+  const dedupe = (arr) => {
+    const out = [];
+    for (const v of arr) {
+      if (out.length === 0 || v - out[out.length - 1] > 0.1) out.push(v);
+    }
+    return out;
+  };
+  const xs = dedupe(xsRaw);
+  const ys = dedupe(ysRaw);
+
+  const cells = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    const x0 = xs[i];
+    const x1 = xs[i + 1];
+    const mx = (x0 + x1) * 0.5;
+    for (let j = 0; j < ys.length - 1; j++) {
+      const y0 = ys[j];
+      const y1 = ys[j + 1];
+      const my = (y0 + y1) * 0.5;
+      if (rawPieces.some((r) => mx > r.x && mx < r.x + r.w && my > r.y && my < r.y + r.h)) {
+        cells.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      }
+    }
+  }
+
+  // Merge vertically first (along board run Y) so obstacle cuts in adjacent columns don't slice full boards
+  cells.sort((a, b) => (Math.abs(a.x - b.x) > 0.1 ? a.x - b.x : a.y - b.y));
+  const vMerged = [];
+  for (const c of cells) {
+    const prev = vMerged[vMerged.length - 1];
+    if (
+      prev &&
+      Math.abs(prev.x - c.x) <= 0.1 &&
+      Math.abs(prev.w - c.w) <= 0.1 &&
+      Math.abs(prev.y + prev.h - c.y) <= 0.1
+    ) {
+      prev.h += c.h;
+    } else {
+      vMerged.push({ ...c });
+    }
+  }
+
+  vMerged.sort((a, b) => (Math.abs(a.y - b.y) > 0.1 ? a.y - b.y : a.x - b.x));
+  const hMerged = [];
+  for (const c of vMerged) {
+    const prev = hMerged[hMerged.length - 1];
+    if (
+      prev &&
+      Math.abs(prev.y - c.y) <= 0.1 &&
+      Math.abs(prev.h - c.h) <= 0.1 &&
+      Math.abs(prev.x + prev.w - c.x) <= 0.1
+    ) {
+      prev.w += c.w;
+    } else {
+      hMerged.push({ ...c });
+    }
+  }
+  return hMerged;
+}
+
+function groupConnectedSlotRects(rects, minSharedEdge = 80) {
+  if (!rects || rects.length <= 1) {
+    return (rects || []).map((r) => [r]);
+  }
+  const n = rects.length;
+  const visited = new Array(n).fill(false);
+  const touches = (a, b) => {
+    const touchV =
+      (Math.abs(a.x + a.w - b.x) <= 0.5 || Math.abs(b.x + b.w - a.x) <= 0.5) &&
+      Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) >= minSharedEdge;
+    const touchH =
+      (Math.abs(a.y + a.h - b.y) <= 0.5 || Math.abs(b.y + b.h - a.y) <= 0.5) &&
+      Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) >= minSharedEdge;
+    return touchV || touchH;
+  };
+  const components = [];
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    visited[i] = true;
+    const queue = [i];
+    const comp = [];
+    while (queue.length > 0) {
+      const idx = queue.shift();
+      comp.push(rects[idx]);
+      for (let j = 0; j < n; j++) {
+        if (!visited[j] && touches(rects[idx], rects[j])) {
+          visited[j] = true;
+          queue.push(j);
+        }
+      }
+    }
+    components.push(comp);
+  }
+  return components;
+}
 
 /**
  * Normalizes deck zones with optional modular snapping along Y (600 mm P5 vs 610 mm P4)
@@ -323,9 +432,44 @@ export function solveProject(project, configOverrides = {}) {
     }
   }
 
+  const deckCellsWithoutExisting = decomposeRectilinearZonesToCells(resolvedDeckZones, deckExclusions);
+  const deckAreaWithoutExistingMm2 = deckCellsWithoutExisting.reduce((acc, c) => acc + c.w * c.h, 0);
+
+  const existingFloorZones = (project.existingFloorZones || [])
+    .filter((ef) => ef && ef.enabled !== false && ef.w > EPS && ef.h > EPS)
+    .map((ef) => ({
+      id: ef.id,
+      name: ef.name || 'Existing Floor',
+      x: Number(ef.x) || 0,
+      y: Number(ef.y) || 0,
+      w: Number(ef.w) || 0,
+      h: Number(ef.h) || 0,
+      heightMm: Number(ef.heightMm ?? 22),
+      enabled: true,
+    }));
+  const existingBoundaryAdvisories = new Set();
+
+  for (const ef of existingFloorZones) {
+    deckExclusions.push({
+      id: ef.id,
+      x: ef.x,
+      y: ef.y,
+      w: ef.w,
+      h: ef.h,
+      label: ef.name,
+      isExistingFloor: true,
+    });
+  }
+
   const deckCells = decomposeRectilinearZonesToCells(resolvedDeckZones, deckExclusions);
   const deckAreaMm2 = deckCells.reduce((acc, c) => acc + c.w * c.h, 0);
   const deckAreaM2 = deckAreaMm2 / 1e6;
+  const existingFloorAreaM2 =
+    Math.round((existingFloorZones.reduce((s, ef) => s + ef.w * ef.h, 0) / 1e6) * 1000) / 1000;
+  const existingFloorSavedDeckM2 = Math.max(
+    0,
+    Math.round(((deckAreaWithoutExistingMm2 - deckAreaMm2) / 1e6) * 1000) / 1000
+  );
 
   let deckMinX = Infinity;
   let deckMinY = Infinity;
@@ -398,7 +542,7 @@ export function solveProject(project, configOverrides = {}) {
   }
 
   for (const ez of deckExclusions) {
-    if (ez.isHatchCutout || ez.isServiceExclusion) continue;
+    if (ez.isHatchCutout || ez.isServiceExclusion || ez.isExistingFloor) continue;
     floorObstacles.push({
       id: ez.id,
       rect: { x: ez.x, y: ez.y, w: ez.w, h: ez.h },
@@ -567,6 +711,11 @@ export function solveProject(project, configOverrides = {}) {
     const clearIntervals = subtractIntervals(baseIntervals, rowExclusions, 50);
 
     for (const [segStart, segEnd] of clearIntervals) {
+      let effSegStart = segStart;
+      let effSegEnd = segEnd;
+      const segmentHitsRowExclusions = (a, b) =>
+        rowExclusions.some(([ex1, ex2]) => a < ex2 - 1 && b > ex1 + 1);
+
       // Find valid joists inside [segStart, segEnd] that cover y
       const segJoists = joists.filter(
         (j) =>
@@ -589,13 +738,120 @@ export function solveProject(project, configOverrides = {}) {
         }
       }
 
-      const soundJoists = segJoists.filter((j) => j.isSound);
+      let soundJoists = segJoists.filter((j) => j.isSound);
+
+      // Extend onto nearest enclosing joist if an edge ends off-joist (e.g. plank-snapped width or existing floor edge)
+      if (soundJoists.length === 0 || soundJoists[0].x - segStart > config.thresholds.maxCantileverMm) {
+        const prevJ = [...joists]
+          .filter(
+            (j) =>
+              j.isSound &&
+              j.x < segStart - 2 &&
+              joistCoversY(j, y - beamHalfWidth * 0.5, y + beamHalfWidth * 0.5)
+          )
+          .sort((a, b) => b.x - a.x)[0];
+        if (
+          prevJ &&
+          !segmentHitsRowExclusions(prevJ.x, segStart) &&
+          checkSupportFootprintClearance(
+            prevJ.x,
+            y,
+            config.supports.uniHalfWidthX,
+            config.supports.uniHalfLengthY,
+            floorObstacles,
+            { widthX: loft.widthX || 4800 },
+            prevJ
+          ).ok
+        ) {
+          const efOverlap = existingFloorZones.find(
+            (ef) =>
+              prevJ.x > ef.x + 1 &&
+              prevJ.x < ef.x + ef.w - 1 &&
+              y >= ef.y - beamHalfWidth &&
+              y <= ef.y + ef.h + beamHalfWidth
+          );
+          if (
+            !efOverlap ||
+            (efOverlap.heightMm < supportHeight - 40 && segStart - prevJ.x <= 150)
+          ) {
+            segJoists.unshift(prevJ);
+            effSegStart = prevJ.x;
+            soundJoists = segJoists.filter((j) => j.isSound);
+            if (efOverlap && !existingBoundaryAdvisories.has(efOverlap.id)) {
+              existingBoundaryAdvisories.add(efOverlap.id);
+              pushWarning(
+                'EXISTING_FLOOR_BOUNDARY_SUPPORT',
+                `Edge Beam Bears Over Existing Floor (${efOverlap.name})`,
+                `Cross-Beam extends ${Math.round(segStart - prevJ.x)} mm onto joist ${prevJ.id} at X=${Math.round(prevJ.x)} mm inside existing floor edge. Notch/trim local plank at support base or snap zone to joist.`,
+                prevJ.x,
+                y,
+                efOverlap.id
+              );
+            }
+          }
+        }
+      }
+
+      if (
+        soundJoists.length === 0 ||
+        segEnd - soundJoists[soundJoists.length - 1].x > config.thresholds.maxCantileverMm
+      ) {
+        const nextJ = [...joists]
+          .filter(
+            (j) =>
+              j.isSound &&
+              j.x > segEnd + 2 &&
+              joistCoversY(j, y - beamHalfWidth * 0.5, y + beamHalfWidth * 0.5)
+          )
+          .sort((a, b) => a.x - b.x)[0];
+        if (
+          nextJ &&
+          !segmentHitsRowExclusions(segEnd, nextJ.x) &&
+          checkSupportFootprintClearance(
+            nextJ.x,
+            y,
+            config.supports.uniHalfWidthX,
+            config.supports.uniHalfLengthY,
+            floorObstacles,
+            { widthX: loft.widthX || 4800 },
+            nextJ
+          ).ok
+        ) {
+          const efOverlap = existingFloorZones.find(
+            (ef) =>
+              nextJ.x > ef.x + 1 &&
+              nextJ.x < ef.x + ef.w - 1 &&
+              y >= ef.y - beamHalfWidth &&
+              y <= ef.y + ef.h + beamHalfWidth
+          );
+          if (
+            !efOverlap ||
+            (efOverlap.heightMm < supportHeight - 40 && nextJ.x - segEnd <= 150)
+          ) {
+            segJoists.push(nextJ);
+            effSegEnd = nextJ.x;
+            soundJoists = segJoists.filter((j) => j.isSound);
+            if (efOverlap && !existingBoundaryAdvisories.has(efOverlap.id)) {
+              existingBoundaryAdvisories.add(efOverlap.id);
+              pushWarning(
+                'EXISTING_FLOOR_BOUNDARY_SUPPORT',
+                `Edge Beam Bears Over Existing Floor (${efOverlap.name})`,
+                `Cross-Beam extends ${Math.round(nextJ.x - segEnd)} mm onto joist ${nextJ.id} at X=${Math.round(nextJ.x)} mm inside existing floor edge. Notch/trim local plank at support base or snap zone to joist.`,
+                nextJ.x,
+                y,
+                efOverlap.id
+              );
+            }
+          }
+        }
+      }
+
       if (soundJoists.length < 2) {
         pushError(
           'UNSUPPORTED_BEAM_END',
           `Insufficient Joist Span on Row ${row.rowId}`,
-          `Clear span [${Math.round(segStart)}, ${Math.round(segEnd)}] at Y=${Math.round(y)} mm spans fewer than 2 sound joists.`,
-          (segStart + segEnd) * 0.5,
+          `Clear span [${Math.round(effSegStart)}, ${Math.round(effSegEnd)}] at Y=${Math.round(y)} mm spans fewer than 2 sound joists.`,
+          (effSegStart + effSegEnd) * 0.5,
           y,
           row.rowId
         );
@@ -697,8 +953,8 @@ export function solveProject(project, configOverrides = {}) {
           startJoist: startJ,
           endJoist: endJ,
           skippedJoists,
-          segStart,
-          segEnd,
+          segStart: effSegStart,
+          segEnd: effSegEnd,
           isLeftTerminal: curIdx === 0,
           isRightTerminal: bestNext === activeJoists.length - 1,
         };
@@ -731,8 +987,8 @@ export function solveProject(project, configOverrides = {}) {
       beamSegments.push({
         rowId: row.rowId,
         y,
-        segStart,
-        segEnd,
+        segStart: effSegStart,
+        segEnd: effSegEnd,
         beams: segmentBeams,
       });
     }
@@ -944,11 +1200,22 @@ export function solveProject(project, configOverrides = {}) {
     addSupport('uni', item.chosen.x, item.beam.y, item.chosen, 'intermediate', item.beam.id, item.beam.rowId);
   }
 
-  // 8. Board Tiling & Boolean Notching
+  // 8. Board Tiling, Per-Slot Merging & Boolean Notching
   const boards = [];
+  const skippedThinPlanks = [];
+  const thinPlanks = [];
   const laidWidth = boardSpec.laidWidth;
   const boardLen = boardSpec.length;
   const boardEdgeMode = system.boardEdgeMode || 'whole-boards';
+  const avoidThinPlanks = system.avoidThinPlanks !== false;
+  const minPlankW = Math.max(
+    0,
+    Number(system.minPlankWidthMm ?? config.thresholds.minPlankWidthMm ?? 100)
+  );
+  const minPlankL = Math.max(
+    0,
+    Number(system.minPlankLengthMm ?? config.thresholds.minPlankLengthMm ?? 120)
+  );
   const boardStartX = deckMinX + Number(grid.boardOffsetX || 0);
   const boardStartY = deckMinY + offsetY;
 
@@ -970,7 +1237,7 @@ export function solveProject(project, configOverrides = {}) {
         if (x1 <= deckMinX + 1 || x0 >= deckMaxX - 1) continue;
 
         // Intersect board slot with disjoint deckCells
-        const pieces = [];
+        const rawPieces = [];
         for (const cell of deckCells) {
           const ix0 = Math.max(x0, cell.x);
           const iy0 = Math.max(y0, cell.y);
@@ -983,13 +1250,72 @@ export function solveProject(project, configOverrides = {}) {
               // Skip narrow full-length outer edge rip strips in 'whole-boards' mode
               continue;
             }
-            pieces.push({ x: ix0, y: iy0, w: iw, h: ih });
+            rawPieces.push({ x: ix0, y: iy0, w: iw, h: ih });
+          }
+        }
+        if (rawPieces.length === 0) continue;
+
+        // Merge vertically first so obstacle cuts in adjacent columns don't slice full boards
+        const mergedRects = mergeSlotPiecesVerticalFirst(rawPieces);
+        const keptRects = [];
+        for (const rp of mergedRects) {
+          const isNarrow = rp.w < minPlankW - 0.5 && rp.w < laidWidth - 1;
+          const isShort = rp.h < minPlankL - 0.5 && rp.h < boardLen - 1;
+          if (avoidThinPlanks && (isNarrow || isShort)) {
+            skippedThinPlanks.push({
+              x: rp.x,
+              y: rp.y,
+              w: Math.round(rp.w * 10) / 10,
+              h: Math.round(rp.h * 10) / 10,
+              reason: isNarrow ? 'narrow' : 'short',
+            });
+            continue;
+          }
+          keptRects.push(rp);
+        }
+        if (keptRects.length === 0) continue;
+
+        // Combine L-shaped corner-notched rects within the same board slot into a single notched board
+        const components = groupConnectedSlotRects(keptRects, Math.min(80, minPlankW || 80));
+        const slotPieces = [];
+        for (const comp of components) {
+          if (comp.length === 1) {
+            slotPieces.push({ ...comp[0], cutoutNotches: [] });
+          } else {
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const cr of comp) {
+              if (cr.x < minX) minX = cr.x;
+              if (cr.y < minY) minY = cr.y;
+              if (cr.x + cr.w > maxX) maxX = cr.x + cr.w;
+              if (cr.y + cr.h > maxY) maxY = cr.y + cr.h;
+            }
+            const bb = { id: 'slot-bb', x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+            const missingRects = decomposeRectilinearZonesToCells([bb], comp);
+            slotPieces.push({ ...bb, cutoutNotches: missingRects });
           }
         }
 
-        for (const p of pieces) {
+        for (const p of slotPieces) {
           let solidPolygons = [rectToPolygon(p)];
           const notches = [];
+
+          for (const mr of p.cutoutNotches || []) {
+            const mrPoly = rectToPolygon(mr);
+            if (mrPoly.length >= 3 && polygonArea(mrPoly) > 4) {
+              notches.push({
+                strutId: 'corner-cutout',
+                strutName: 'Corner Cutout',
+                isCornerCutout: true,
+                polygon: mrPoly,
+                bbox: polygonBBox(mrPoly),
+                areaMm2: polygonArea(mrPoly),
+              });
+              solidPolygons = subtractConvexFromPolygons(solidPolygons, mrPoly);
+            }
+          }
 
           for (const dp of diagonalProjections) {
             if (dp.notchPolygon.length < 3) continue;
@@ -1025,7 +1351,7 @@ export function solveProject(project, configOverrides = {}) {
           const netAreaMm2 = solidPolygons.reduce((sum, sp) => sum + polygonArea(sp), 0);
           if (netAreaMm2 < 100) continue;
 
-          boards.push({
+          const boardRec = {
             id: `B-${String(boardIdx++).padStart(2, '0')}`,
             colIndex: c,
             rowIndex: r,
@@ -1042,10 +1368,33 @@ export function solveProject(project, configOverrides = {}) {
             solidPolygons,
             grossAreaMm2: p.w * p.h,
             netAreaMm2,
-          });
+          };
+          boards.push(boardRec);
+
+          if (!avoidThinPlanks) {
+            const isNarrow = boardRec.w < minPlankW - 0.5 && boardRec.w < laidWidth - 1;
+            const isShort = boardRec.h < minPlankL - 0.5 && boardRec.h < boardLen - 1;
+            if (isNarrow || isShort) {
+              thinPlanks.push(boardRec);
+            }
+          }
         }
       }
     }
+  }
+
+  if (!avoidThinPlanks && thinPlanks.length > 0) {
+    const worstThin = [...thinPlanks].sort(
+      (a, b) => Math.min(a.w, a.h) - Math.min(b.w, b.h)
+    )[0];
+    pushWarning(
+      'THIN_CUT_PLANK',
+      `${thinPlanks.length} Thin Cut Plank(s) (< ${Math.round(minPlankW)}×${Math.round(minPlankL)} mm)`,
+      `Smallest piece ${worstThin.id} is ${Math.round(worstThin.w)}×${Math.round(worstThin.h)} mm. Enable "Avoid Thin Cut Planks", use "Snap: Planks & Beams", or shift Board Off X.`,
+      worstThin.x + worstThin.w * 0.5,
+      worstThin.y + worstThin.h * 0.5,
+      worstThin.id
+    );
   }
 
   // 9. Check Unsupported Board Cantilevers & Void Overlaps
@@ -1081,13 +1430,20 @@ export function solveProject(project, configOverrides = {}) {
     }
     if (boardFlagged) continue;
 
-    // Check end bearing & lateral beam coverage at board Y edges and outer X bounds
-    const sampleEdgesY = [b.y, b.y + b.h];
-    for (const edgeY of sampleEdgesY) {
-      const sampleXs = [b.x + 10, b.x + b.w * 0.5, b.x + b.w - 10];
-      for (const sx of sampleXs) {
-        // Verify point is inside a solid polygon (not notched away there)
-        const coveringBeams = beams.filter((bm) => sx >= bm.x1 - maxCantilever && sx <= bm.x2 + maxCantilever);
+    // Check end bearing at actual outer board Y edges (filtering out corner-cutout regions)
+    const sampleEdgesY = [
+      { edgeY: b.y, insideY: Math.min(b.y + b.h - 0.2, b.y + 1) },
+      { edgeY: b.y + b.h, insideY: Math.max(b.y + 0.2, b.y + b.h - 1) },
+    ];
+    for (const { edgeY, insideY } of sampleEdgesY) {
+      for (const frac of [0.03, 0.25, 0.5, 0.75, 0.97]) {
+        const sx = b.x + b.w * frac;
+        if (!b.solidPolygons.some((sp) => pointInPolygon({ x: sx, y: insideY }, sp))) {
+          continue;
+        }
+        const coveringBeams = beams.filter(
+          (bm) => sx >= bm.x1 - maxCantilever && sx <= bm.x2 + maxCantilever
+        );
         if (coveringBeams.length === 0) {
           pushError(
             'UNSUPPORTED_BOARD_CANTILEVER',
@@ -1121,22 +1477,35 @@ export function solveProject(project, configOverrides = {}) {
       if (boardFlagged) break;
     }
 
-    // Check lateral X overhang past Cross-Beam ends
+    // Check lateral X overhang past Cross-Beam ends per solid polygon
     if (!boardFlagged) {
-      const midY = b.y + b.h * 0.5;
-      const rowBeams = beams.filter((bm) => Math.abs(bm.y - b.y) <= beamSpacingY + 50 || Math.abs(bm.y - (b.y + b.h)) <= beamSpacingY + 50);
-      if (rowBeams.length > 0) {
-        const coveredLeft = rowBeams.some((bm) => b.x >= bm.x1 - maxCantilever && b.x <= bm.x2 + maxCantilever);
-        const coveredRight = rowBeams.some((bm) => b.x + b.w >= bm.x1 - maxCantilever && b.x + b.w <= bm.x2 + maxCantilever);
-        if (!coveredLeft || !coveredRight) {
-          pushError(
-            'UNSUPPORTED_BOARD_CANTILEVER',
-            `Board ${b.id} Lateral Overhang`,
-            `Board ${b.id} overhangs Cross-Beam ends beyond ${maxCantilever} mm at Y=${Math.round(midY)} mm.`,
-            !coveredLeft ? b.x : b.x + b.w,
-            midY,
-            b.id
+      for (const sp of b.solidPolygons) {
+        const sbb = polygonBBox(sp);
+        const midY = (sbb.minY + sbb.maxY) * 0.5;
+        const rowBeams = beams.filter(
+          (bm) =>
+            Math.abs(bm.y - sbb.minY) <= beamSpacingY + 50 ||
+            Math.abs(bm.y - sbb.maxY) <= beamSpacingY + 50
+        );
+        if (rowBeams.length > 0) {
+          const coveredLeft = rowBeams.some(
+            (bm) => sbb.minX >= bm.x1 - maxCantilever && sbb.minX <= bm.x2 + maxCantilever
           );
+          const coveredRight = rowBeams.some(
+            (bm) => sbb.maxX >= bm.x1 - maxCantilever && sbb.maxX <= bm.x2 + maxCantilever
+          );
+          if (!coveredLeft || !coveredRight) {
+            pushError(
+              'UNSUPPORTED_BOARD_CANTILEVER',
+              `Board ${b.id} Lateral Overhang`,
+              `Board ${b.id} overhangs Cross-Beam ends beyond ${maxCantilever} mm at Y=${Math.round(midY)} mm.`,
+              !coveredLeft ? sbb.minX : sbb.maxX,
+              midY,
+              b.id
+            );
+            boardFlagged = true;
+            break;
+          }
         }
       }
     }
@@ -1455,6 +1824,30 @@ export function solveProject(project, configOverrides = {}) {
     }
   }
 
+  // 14b. Existing Flooring Step-Transition Advisory
+  if (existingFloorZones.length > 0 && deckCells.length > 0) {
+    const adjStepped = existingFloorZones.filter((ef) => {
+      if (Math.abs(deckTop - ef.heightMm) <= 25) return false;
+      return deckCells.some((c) => {
+        const dx = Math.max(0, c.x - (ef.x + ef.w), ef.x - (c.x + c.w));
+        const dy = Math.max(0, c.y - (ef.y + ef.h), ef.y - (c.y + c.h));
+        return Math.hypot(dx, dy) <= 300;
+      });
+    });
+    if (adjStepped.length > 0) {
+      const first = adjStepped[0];
+      const stepMm = Math.round(deckTop - first.heightMm);
+      pushWarning(
+        'EXISTING_FLOOR_STEP_EDGE',
+        `Step Transition to Existing Flooring (${stepMm > 0 ? '+' : ''}${stepMm} mm)`,
+        `${adjStepped.length} existing floor zone(s) sit at Z=${Math.round(first.heightMm)} mm beside StoreFloor at Z=${Math.round(deckTop)} mm (${Math.abs(stepMm)} mm step). Note: direct-on-joist planks compress insulation underneath.`,
+        first.x + first.w * 0.5,
+        first.y + first.h * 0.5,
+        first.id
+      );
+    }
+  }
+
   // 15. Headroom Contours
   const headroomContours = computeHeadroomContours(loft, deckTop, [500, 1000, 1500, 1800], 200);
   const roofRidgeInfo = getRoofRidgeInfo(loft);
@@ -1473,11 +1866,16 @@ export function solveProject(project, configOverrides = {}) {
     deckTop,
     beamSpacingY,
     airGap,
+    boardStartX,
+    boardStartY,
     joists,
     trimmers,
     eavesRects,
     roofRidgeInfo,
     resolvedDeckZones,
+    existingFloorZones,
+    existingFloorAreaM2,
+    existingFloorSavedDeckM2,
     deckExclusions,
     verticalNotchPenetrations,
     deckCells,
@@ -1494,6 +1892,8 @@ export function solveProject(project, configOverrides = {}) {
     cutBins,
     supports,
     boards,
+    skippedThinPlanks,
+    thinPlanks,
     kerbs,
     skylightFrustum,
     daylightClipping,
@@ -1511,8 +1911,174 @@ export function solveProject(project, configOverrides = {}) {
 }
 
 /**
- * Evaluates candidate gridOffsetY (and gridOffsetX) values to suggest an optimal grid
- * that aligns to the loft hatch hinge, minimizes hard errors, beam cuts, and diagonal clashes.
+ * Snaps an existing flooring rectangle to either sound joists + beam rows ('joist')
+ * or laid plank seams + beam rows ('plank').
+ */
+export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
+  if (!zone) return zone;
+  const loft = project?.loft || {};
+  const widthX = Number(loft.widthX) || 6000;
+  const lengthY = Number(loft.lengthY) || 6400;
+  const beamSpacingY = solution?.beamSpacingY || 600;
+  const laidWidth = solution?.boardSpec?.laidWidth || 320;
+  const boardStartX = solution?.boardStartX ?? (solution?.deckBBox?.minX || 0);
+  const boardStartY = solution?.boardStartY ?? (solution?.deckBBox?.minY || 0);
+  const joists = (solution?.joists || []).filter((j) => j.isSound);
+
+  const snapXCoord = (val) => {
+    if (mode === 'plank') {
+      const k = Math.round((val - boardStartX) / laidWidth);
+      return clamp(Math.round(boardStartX + k * laidWidth), 0, widthX);
+    }
+    if (joists.length > 0) {
+      let best = joists[0].x;
+      let bestD = Math.abs(val - best);
+      for (const j of joists) {
+        const d = Math.abs(val - j.x);
+        if (d < bestD) {
+          bestD = d;
+          best = j.x;
+        }
+      }
+      return clamp(Math.round(best), 0, widthX);
+    }
+    return clamp(Math.round(val / 50) * 50, 0, widthX);
+  };
+
+  const snapYCoord = (val) => {
+    const k = Math.round((val - boardStartY) / beamSpacingY);
+    return clamp(Math.round(boardStartY + k * beamSpacingY), 0, lengthY);
+  };
+
+  const x1 = snapXCoord(zone.x);
+  let x2 = snapXCoord(zone.x + zone.w);
+  if (x2 <= x1 + 50) {
+    if (mode === 'plank') {
+      x2 = clamp(x1 + laidWidth, 0, widthX);
+    } else if (joists.length > 0) {
+      const nextJ = joists.find((j) => j.x > x1 + 50);
+      x2 = nextJ ? nextJ.x : clamp(x1 + (project?.joists?.spacing || 600), 0, widthX);
+    } else {
+      x2 = clamp(x1 + 600, 0, widthX);
+    }
+  }
+
+  const y1 = snapYCoord(zone.y);
+  let y2 = snapYCoord(zone.y + zone.h);
+  if (y2 <= y1 + 50) {
+    y2 = clamp(y1 + beamSpacingY, 0, lengthY);
+  }
+
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    w: Math.max(100, Math.abs(x2 - x1)),
+    h: Math.max(100, Math.abs(y2 - y1)),
+  };
+}
+
+/**
+ * Snaps a rectangular deck zone to an enclosing joist origin + whole multiples
+ * of plank width (X) and beam/half-board module (Y) so zero thin rip strips arise.
+ */
+export function snapDeckZoneToPlanks(zone, project, solution) {
+  if (!zone || Array.isArray(zone.points)) return zone;
+  const loft = project?.loft || {};
+  const widthX = Number(loft.widthX) || 6000;
+  const lengthY = Number(loft.lengthY) || 6400;
+  const laidWidth = solution?.boardSpec?.laidWidth || 320;
+  const beamSpacingY = solution?.beamSpacingY || 600;
+  const joists = (solution?.joists || []).filter((j) => j.isSound);
+
+  let sx = Math.round(zone.x / 50) * 50;
+  if (joists.length > 0) {
+    let bestJ = joists[0].x;
+    let bestD = Math.abs(zone.x - bestJ);
+    for (const j of joists) {
+      const d = Math.abs(zone.x - j.x);
+      if (d < bestD) {
+        bestD = d;
+        bestJ = j.x;
+      }
+    }
+    sx = bestJ;
+  }
+  sx = clamp(Math.round(sx), 0, Math.max(0, widthX - laidWidth));
+  const sy = clamp(Math.round(zone.y / 50) * 50, 0, Math.max(0, lengthY - beamSpacingY));
+
+  const maxPlanksW = Math.max(1, Math.floor((widthX - sx) / laidWidth)) * laidWidth;
+  const targetW = clamp(Math.max(1, Math.round(zone.w / laidWidth)) * laidWidth, laidWidth, maxPlanksW);
+
+  const maxBeamsH = Math.max(1, Math.floor((lengthY - sy) / beamSpacingY)) * beamSpacingY;
+  const targetH = clamp(Math.max(1, Math.round(zone.h / beamSpacingY)) * beamSpacingY, beamSpacingY, maxBeamsH);
+
+  return { x: sx, y: sy, w: targetW, h: targetH };
+}
+
+/**
+ * Evaluates candidate boardOffsetX values [0 .. laidWidth-10] in 10 mm increments
+ * to minimize thin cut slivers and total boards required.
+ */
+export function suggestOptimalBoardOffsetX(project, configOverrides = {}) {
+  const config = mergeConfig(configOverrides);
+  const boardType = project.system?.boardType || 'superior_p4';
+  const boardSpec = config.boards[boardType] || config.boards.superior_p4;
+  const laidWidth = boardSpec.laidWidth;
+  const minPlankW = Number(
+    project.system?.minPlankWidthMm ?? config.thresholds.minPlankWidthMm ?? 100
+  );
+
+  let best = null;
+  for (let off = 0; off < laidWidth; off += 10) {
+    const trial = {
+      ...project,
+      system: { ...(project.system || {}), avoidThinPlanks: false },
+      grid: { ...(project.grid || {}), boardOffsetX: off },
+    };
+    const res = solveProject(trial, configOverrides);
+    let minRippedW = laidWidth;
+    let rippedCount = 0;
+    for (const b of res.boards) {
+      if (b.isRipped) {
+        rippedCount += 1;
+        if (b.w < minRippedW) minRippedW = b.w;
+      }
+    }
+    const thinCount = res.thinPlanks.length;
+    const narrowPenalty = minRippedW < minPlankW ? (minPlankW - minRippedW) * 25 : 0;
+    const score =
+      res.errors.length * 10000 +
+      thinCount * 1000 +
+      narrowPenalty +
+      rippedCount * 15 +
+      res.boards.length * 20 +
+      off * 0.01;
+
+    if (!best || score < best.score) {
+      best = {
+        boardOffsetX: off,
+        score,
+        thinCount,
+        minRippedWidthMm: Math.round(minRippedW * 10) / 10,
+        rippedCount,
+        boardCount: res.boards.length,
+      };
+    }
+  }
+  return (
+    best || {
+      boardOffsetX: 0,
+      thinCount: 0,
+      minRippedWidthMm: laidWidth,
+      rippedCount: 0,
+      boardCount: 0,
+    }
+  );
+}
+
+/**
+ * Evaluates candidate gridOffsetY (and boardOffsetX) values to suggest an optimal grid
+ * that aligns to the loft hatch hinge, minimizes hard errors, beam cuts, diagonal clashes, and thin planks.
  */
 export function suggestOptimalGridOffset(project, configOverrides = {}) {
   const config = mergeConfig(configOverrides);
@@ -1572,5 +2138,20 @@ export function suggestOptimalGridOffset(project, configOverrides = {}) {
     }
   }
 
-  return best || { gridOffsetX: 0, gridOffsetY: 0, score: 0 };
+  const chosen = best || { gridOffsetX: 0, gridOffsetY: 0, score: 0 };
+  const optX = suggestOptimalBoardOffsetX(
+    {
+      ...project,
+      grid: {
+        ...(project.grid || {}),
+        gridOffsetX: chosen.gridOffsetX,
+        gridOffsetY: chosen.gridOffsetY,
+      },
+    },
+    configOverrides
+  );
+  return {
+    ...chosen,
+    boardOffsetX: optX.boardOffsetX,
+  };
 }

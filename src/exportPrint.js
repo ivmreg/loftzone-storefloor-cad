@@ -72,6 +72,22 @@ export function buildWorkshopSVG(project, solution) {
     }
   }
 
+  // Existing Flooring Zones (excluded from new StoreFloor coverage)
+  for (const ef of project.existingFloorZones || []) {
+    if (ef.enabled === false) continue;
+    parts.push(
+      `<rect x="${ef.x}" y="${sy(ef.y + ef.h)}" width="${ef.w}" height="${ef.h}" fill="rgba(148,163,184,0.22)" stroke="#475569" stroke-width="10" stroke-dasharray="30 20"/>`
+    );
+    for (let px = ef.x + 150; px < ef.x + ef.w - 30; px += 150) {
+      parts.push(
+        `<line x1="${px}" y1="${sy(ef.y)}" x2="${px}" y2="${sy(ef.y + ef.h)}" stroke="rgba(71,85,105,0.28)" stroke-width="4"/>`
+      );
+    }
+    parts.push(
+      `<text x="${ef.x + ef.w * 0.5}" y="${sy(ef.y + ef.h * 0.5)}" font-size="68" font-family="sans-serif" font-weight="bold" fill="#334155" text-anchor="middle" dominant-baseline="middle">EXISTING FLOOR</text>`
+    );
+  }
+
   // Boards
   for (const b of solution.boards || []) {
     parts.push(
@@ -232,6 +248,10 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     solution.headroomStats?.collarClearanceMm != null
       ? ` | Collar Clear: <strong>${solution.headroomStats.collarClearanceMm} mm</strong>`
       : '';
+  const existingMeta =
+    bom.existingFloor?.totalAreaM2 > 0
+      ? ` | Existing Floor: <strong>${bom.existingFloor.totalAreaM2.toFixed(2)} m²</strong> (excluded)`
+      : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -261,7 +281,7 @@ export function buildWorkshopSheetHTML(project, solution, bom) {
     System: <strong>${escapeHtml(solution.supportPreset)} (${solution.supportHeight} mm)</strong> |
     Deck Top: <strong>${solution.deckTop} mm</strong> |
     Board: <strong>${escapeHtml(bom.boards.spec.name)}</strong> |
-    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>${collarMeta}
+    Boarded Area: <strong>${bom.loads.boardedAreaM2.toFixed(2)} m²</strong>${collarMeta}${existingMeta}
   </div>
 
   <h2>Dimensioned 2D Plan</h2>

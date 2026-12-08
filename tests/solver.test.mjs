@@ -11,7 +11,14 @@ import {
   computeSkylightFrustum,
   polygonArea,
 } from '../src/engine.js';
-import { solveProject, suggestOptimalGridOffset, packCutBeamsFFD } from '../src/solver.js';
+import {
+  solveProject,
+  suggestOptimalGridOffset,
+  suggestOptimalBoardOffsetX,
+  snapExistingFloorZone,
+  snapDeckZoneToPlanks,
+  packCutBeamsFFD,
+} from '../src/solver.js';
 import { computeBOM } from '../src/bom.js';
 import {
   cloneProject,
@@ -347,5 +354,137 @@ test('11. MY_REAL_LOFT Video Preset Integrity & Removable Tank Stand', () => {
   assert.equal(solRemoved.errors.length, 0);
   assert.ok(solRemoved.deckAreaM2 > sol.deckAreaM2);
 });
+
+test('12. Existing Flooring Zones Subtract Coverage, Reduce BOM & Handle Boundary Bearing Safely', () => {
+  const projBase = cloneProject(CLEAN_BASELINE_48X36);
+  const solBase = solveProject(projBase);
+  const bomBase = computeBOM(projBase, solBase);
+
+  // Case A: Joist-aligned existing flooring (600..1800 x 600..1820)
+  const projA = cloneProject(CLEAN_BASELINE_48X36);
+  projA.existingFloorZones = [
+    {
+      id: 'ef-1',
+      name: 'Existing Boards Corner',
+      x: 600,
+      y: 600,
+      w: 1200,
+      h: 1220,
+      heightMm: 22,
+      enabled: true,
+    },
+  ];
+  const solA = solveProject(projA);
+  const bomA = computeBOM(projA, solA);
+
+  assert.equal(solA.errors.length, 0, `Expected 0 errors, got: ${JSON.stringify(solA.errors)}`);
+  assert.ok(solA.existingFloorAreaM2 > 1.4);
+  assert.ok(solA.existingFloorSavedDeckM2 > 1.4);
+  assert.ok(bomA.boards.laidCount < bomBase.boards.laidCount);
+  assert.ok(bomA.crossBeams.placed < bomBase.crossBeams.placed);
+  assert.ok(
+    bomA.triSupports.required + bomA.uniSupports.required <
+      bomBase.triSupports.required + bomBase.uniSupports.required
+  );
+  assert.ok(bomA.costing.total < bomBase.costing.total);
+  assert.equal(bomA.existingFloor.count, 1);
+  assert.ok(solA.warnings.some((w) => w.code === 'EXISTING_FLOOR_STEP_EDGE'));
+
+  // Case B: Non-joist-aligned existing edge within 150 mm (600..1900 ends 100 mm past joist 1800) with rip-to-edge
+  const projB = cloneProject(CLEAN_BASELINE_48X36);
+  projB.system.boardEdgeMode = 'rip-to-edge';
+  projB.existingFloorZones = [
+    {
+      id: 'ef-2',
+      name: 'Arbitrary Planks',
+      x: 600,
+      y: 600,
+      w: 1300,
+      h: 1220,
+      heightMm: 22,
+      enabled: true,
+    },
+  ];
+  const solB = solveProject(projB);
+  assert.equal(solB.errors.length, 0, `Expected 0 errors with enclosing joist support, got: ${JSON.stringify(solB.errors)}`);
+  assert.ok(solB.warnings.some((w) => w.code === 'EXISTING_FLOOR_BOUNDARY_SUPPORT'));
+
+  // Case C: Flush existing floor height clears step-transition advisory
+  const projC = cloneProject(projA);
+  projC.existingFloorZones[0].heightMm = solA.deckTop;
+  const solC = solveProject(projC);
+  assert.ok(!solC.warnings.some((w) => w.code === 'EXISTING_FLOOR_STEP_EDGE'));
+});
+
+test('13. Per-Slot Board Merging, L-Shape Corner Notches & Thin-Plank Avoidance', () => {
+  const pAvoid = cloneProject(MY_REAL_LOFT);
+  pAvoid.system.avoidThinPlanks = true;
+  const solAvoid = solveProject(pAvoid);
+
+  assert.equal(solAvoid.errors.length, 0);
+  assert.ok(
+    solAvoid.boards.length < 35,
+    `Expected clean merged boards (< 35), got ${solAvoid.boards.length}`
+  );
+  assert.ok(solAvoid.skippedThinPlanks.length > 0, 'Expected narrow/short slivers to be avoided');
+  assert.ok(
+    solAvoid.boards.some((b) => b.notches.some((n) => n.isCornerCutout)),
+    'Expected L-shaped corner cutout board around chimney'
+  );
+
+  // Turning avoidThinPlanks off exposes the thin strips and raises THIN_CUT_PLANK warning
+  const pKeep = cloneProject(MY_REAL_LOFT);
+  pKeep.system.avoidThinPlanks = false;
+  const solKeep = solveProject(pKeep);
+  assert.equal(solKeep.errors.length, 0);
+  assert.ok(solKeep.thinPlanks.length > 0);
+  assert.ok(solKeep.warnings.some((w) => w.code === 'THIN_CUT_PLANK'));
+});
+
+test('14. Snap-to-Planks, Snap-to-Joists & Optimal Board Offset X', () => {
+  // Clean 4.8m width on Supreme P5 (320mm boards): snapDeckZoneToPlanks trims 4200x2450 -> 4160x2400 with 0 errors & 0 thin planks
+  const cleanP5 = cloneProject(CLEAN_BASELINE_48X36);
+  cleanP5.loft.widthX = 7200;
+  cleanP5.loft.ridgePos = 3600;
+  cleanP5.system.boardType = 'supreme_p5';
+  cleanP5.system.boardEdgeMode = 'rip-to-edge';
+  cleanP5.system.avoidThinPlanks = false;
+  cleanP5.deckZones = [{ id: 'd-snap', x: 600, y: 600, w: 4200, h: 2450, enabled: true }];
+  const solBefore = solveProject(cleanP5);
+  const snappedDeck = snapDeckZoneToPlanks(cleanP5.deckZones[0], cleanP5, solBefore);
+  assert.equal(snappedDeck.w, 4160);
+  assert.equal(snappedDeck.h, 2400);
+
+  Object.assign(cleanP5.deckZones[0], snappedDeck);
+  const solAfter = solveProject(cleanP5);
+  assert.equal(solAfter.errors.length, 0, `Expected 0 errors after deck snap, got: ${JSON.stringify(solAfter.errors)}`);
+  assert.equal(solAfter.thinPlanks.length, 0, 'Expected 0 thin planks after snapping to whole plank widths');
+
+  // snapExistingFloorZone works cleanly in both 'joist' and 'plank' modes
+  const real = cloneProject(MY_REAL_LOFT);
+  const solReal = solveProject(real);
+  const efRaw = { x: 1260, y: 1850, w: 1120, h: 1180 };
+  const efJoist = snapExistingFloorZone(efRaw, real, solReal, 'joist');
+  assert.equal(efJoist.x, 1200);
+  assert.equal(efJoist.w, 1200);
+  assert.equal(efJoist.y, 1800);
+  assert.equal(efJoist.h, 1200);
+
+  const efPlank = snapExistingFloorZone({ x: 1500, y: 1850, w: 980, h: 1180 }, real, solReal, 'plank');
+  assert.equal((efPlank.x - solReal.boardStartX) % 320, 0);
+  assert.equal(efPlank.w % 320, 0);
+  assert.equal(efPlank.h % 600, 0);
+
+  // suggestOptimalBoardOffsetX reduces thin cut planks on MY_REAL_LOFT
+  const pOpt = cloneProject(MY_REAL_LOFT);
+  pOpt.system.avoidThinPlanks = false;
+  const solZero = solveProject(pOpt);
+  const optX = suggestOptimalBoardOffsetX(pOpt);
+  assert.ok(optX.boardOffsetX > 0);
+  pOpt.grid.boardOffsetX = optX.boardOffsetX;
+  const solOpt = solveProject(pOpt);
+  assert.ok(solOpt.thinPlanks.length < solZero.thinPlanks.length);
+});
+
 
 

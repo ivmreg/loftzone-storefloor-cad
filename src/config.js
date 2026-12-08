@@ -121,6 +121,8 @@ export const DEFAULT_CONFIG = {
     p4SkylightMoistureRadiusMm: 1500,
     endSlideClearanceMm: 150,
     hatchBeamToleranceMm: 55,
+    minPlankWidthMm: 100,
+    minPlankLengthMm: 120,
   },
 
   delivery: {

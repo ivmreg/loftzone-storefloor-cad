@@ -4,7 +4,13 @@
  */
 
 import { DEFAULT_CONFIG } from './config.js';
-import { solveProject, suggestOptimalGridOffset } from './solver.js';
+import {
+  solveProject,
+  suggestOptimalGridOffset,
+  suggestOptimalBoardOffsetX,
+  snapExistingFloorZone,
+  snapDeckZoneToPlanks,
+} from './solver.js';
 import { computeBOM } from './bom.js';
 import { cloneProject, getPreset, MY_REAL_LOFT, MY_LOFT_STARTER, sanitizeProject } from './presets.js';
 import { PlanRenderer2D, DEFAULT_LAYERS } from './renderer2d.js';
@@ -101,6 +107,21 @@ class LoftCADApp {
         }
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       },
+      onDrawExistingFloor: (rect) => {
+        this._pushUndo();
+        if (!this.project.existingFloorZones) this.project.existingFloorZones = [];
+        this.project.existingFloorZones.push({
+          id: `ef-${Date.now()}`,
+          name: `Existing Floor ${this.project.existingFloorZones.length + 1}`,
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          heightMm: 22,
+          enabled: true,
+        });
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      },
     });
 
     this.sectionRenderer = new SectionViewRenderer(document.getElementById('canvasSection'));
@@ -114,6 +135,30 @@ class LoftCADApp {
       const maxSpan = axis === 'y' ? p.loft.lengthY : p.loft.widthX;
       p.sectionLine.pos = Math.max(0, Math.min(maxSpan, axis === 'y' ? ty : tx));
       this._syncSectionControls();
+    } else if (handle.kind === 'existingMove') {
+      const ef = (p.existingFloorZones || []).find((item) => item.id === handle.efId);
+      if (ef) {
+        ef.x = Math.max(0, Math.round(tx - ef.w * 0.5));
+        ef.y = Math.max(0, Math.round(ty - ef.h * 0.5));
+      }
+    } else if (handle.kind === 'existingResizeBL') {
+      const ef = (p.existingFloorZones || []).find((item) => item.id === handle.efId);
+      if (ef) {
+        const right = ef.x + ef.w;
+        const top = ef.y + ef.h;
+        const nx = Math.max(0, Math.min(right - 150, Math.round(tx)));
+        const ny = Math.max(0, Math.min(top - 150, Math.round(ty)));
+        ef.x = nx;
+        ef.y = ny;
+        ef.w = Math.max(150, right - nx);
+        ef.h = Math.max(150, top - ny);
+      }
+    } else if (handle.kind === 'existingResizeTR') {
+      const ef = (p.existingFloorZones || []).find((item) => item.id === handle.efId);
+      if (ef) {
+        ef.w = Math.max(150, Math.round(tx - ef.x));
+        ef.h = Math.max(150, Math.round(ty - ef.y));
+      }
     } else if (handle.kind === 'deckMove') {
       const z = p.deckZones.find((item) => item.id === handle.zoneId);
       if (z) {
@@ -200,6 +245,7 @@ class LoftCADApp {
       const opt = suggestOptimalGridOffset(this.project, { prices });
       this.project.grid.gridOffsetX = opt.gridOffsetX;
       this.project.grid.gridOffsetY = opt.gridOffsetY;
+      this.project.grid.boardOffsetX = opt.boardOffsetX ?? 0;
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
     });
 
@@ -259,6 +305,32 @@ class LoftCADApp {
     });
   }
 
+  setPlanTool(toolName) {
+    if (toolName === 'draw-existing' && (this.viewMode === 'section' || this.viewMode === 'iso')) {
+      this.setViewMode('split');
+    }
+    document.querySelectorAll('[data-tool]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tool === toolName);
+    });
+    const sideDrawBtn = document.getElementById('btnDrawExisting');
+    if (sideDrawBtn) {
+      sideDrawBtn.classList.toggle('active', toolName === 'draw-existing');
+    }
+    const banner = document.getElementById('drawModeBanner');
+    if (banner) {
+      banner.classList.toggle('hidden', toolName !== 'draw-existing');
+    }
+    this.renderer2d.tool = toolName;
+    if (toolName !== 'measure') {
+      this.renderer2d.measureState = null;
+    }
+    if (toolName !== 'draw-existing') {
+      this.renderer2d.existingDraft = null;
+      this.renderer2d.activeSnapGuides = null;
+    }
+    this.renderer2d.render();
+  }
+
   _initViewportControls() {
     document.querySelectorAll('[data-viewmode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -268,19 +340,56 @@ class LoftCADApp {
 
     document.querySelectorAll('[data-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('[data-tool]').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.renderer2d.tool = btn.dataset.tool;
-        if (btn.dataset.tool !== 'measure') {
-          this.renderer2d.measureState = null;
-        }
-        this.renderer2d.render();
+        this.setPlanTool(btn.dataset.tool);
       });
     });
+
+    const btnDrawDone = document.getElementById('btnDrawDone');
+    if (btnDrawDone) {
+      btnDrawDone.addEventListener('click', () => this.setPlanTool('select'));
+    }
 
     document.getElementById('btnFitView').addEventListener('click', () => this.renderer2d.fitToLoft());
     document.getElementById('chkSnap').addEventListener('change', (ev) => {
       this.renderer2d.snapEnabled = ev.target.checked;
+      if (!ev.target.checked) this.renderer2d.activeSnapGuides = null;
+      this.renderer2d.render();
+    });
+
+    const selSnapMode = document.getElementById('selSnapMode');
+    if (selSnapMode) {
+      this.renderer2d.snapMode = selSnapMode.value || 'plank';
+      selSnapMode.addEventListener('change', (ev) => {
+        this.renderer2d.snapMode = ev.target.value;
+        this.renderer2d.render();
+      });
+    }
+
+    window.addEventListener('keydown', (ev) => {
+      const tag = ev.target?.tagName || '';
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (ev.key === 'Escape') {
+        if (this.renderer2d.existingDraft) {
+          this.renderer2d.existingDraft = null;
+          this.renderer2d.dragState = null;
+          this.renderer2d.render();
+          return;
+        }
+        if (this.renderer2d.tool === 'draw-existing' || this.renderer2d.tool === 'measure') {
+          this.setPlanTool('select');
+          return;
+        }
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !inInput) {
+        const key = ev.key.toLowerCase();
+        if (key === 'z' && !ev.shiftKey) {
+          ev.preventDefault();
+          this.undo();
+        } else if ((key === 'z' && ev.shiftKey) || key === 'y') {
+          ev.preventDefault();
+          this.redo();
+        }
+      }
     });
 
     const secAxis = document.getElementById('secAxisSelect');
@@ -365,6 +474,7 @@ class LoftCADApp {
   _initLayerStrip() {
     const defs = [
       ['joists', 'Joists', '#b4834b'],
+      ['existingFloor', 'Existing Floor', '#64748b'],
       ['exclusions', 'Fixed Obstacles', '#9a3412'],
       ['diagonals', 'Diagonals', '#dc2626'],
       ['skylight', 'Skylight & Frustum', '#f59e0b'],
@@ -733,6 +843,15 @@ class LoftCADApp {
           </div>
 
           <div class="check-row">
+            <label class="check-label" title="Skip narrow or short sliver boards &amp; merge unaffected full boards around obstacles"><input type="checkbox" id="chkAvoidThinPlanks" ${sys.avoidThinPlanks !== false ? 'checked' : ''} /> Avoid Thin Cut Planks</label>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <input id="inpMinPlankW" type="number" min="40" max="250" step="10" value="${sys.minPlankWidthMm ?? 100}" style="width:52px;" class="input-compact" title="Min plank width (mm)" />
+              <span class="hint-text">×</span>
+              <input id="inpMinPlankL" type="number" min="40" max="400" step="10" value="${sys.minPlankLengthMm ?? 120}" style="width:52px;" class="input-compact" title="Min plank length (mm)" />
+            </div>
+          </div>
+
+          <div class="check-row">
             <label class="check-label"><input type="checkbox" id="chkSafetyKerb" ${sys.safetyKerbEnabled !== false ? 'checked' : ''} /> Safety Kerb at Laylight</label>
             <input id="inpKerbH" type="number" min="100" max="150" value="${sys.safetyKerbHeight ?? 120}" style="width:68px;" class="input-compact" />
           </div>
@@ -746,7 +865,10 @@ class LoftCADApp {
       </div>
 
       <div class="section-group">
-        <div class="section-header"><span>Grid Alignment &amp; Row Overrides</span></div>
+        <div class="section-header">
+          <span>Grid Alignment &amp; Row Overrides</span>
+          <button class="btn btn-sm" id="btnOptBoardX" title="Shift board seams along X to avoid thin rip strips">Snap Planks (Opt X)</button>
+        </div>
         <div class="section-body">
           <div class="field-grid-3">
             <div class="field"><label>Grid Off X</label><input id="inpGridOX" type="number" step="50" value="${grid.gridOffsetX || 0}" /></div>
@@ -785,7 +907,10 @@ class LoftCADApp {
             <div class="item-card">
               <div class="item-card-head">
                 <label class="check-label"><input type="checkbox" data-dz-en="${idx}" ${z.enabled !== false ? 'checked' : ''} /> ${z.isCutout ? 'Cutout: ' : ''}${z.name || z.id}</label>
-                <button class="btn btn-sm btn-danger" data-dz-del="${idx}">×</button>
+                <div style="display:flex;gap:3px;">
+                  ${!Array.isArray(z.points) && !z.isCutout ? `<button class="btn btn-sm" data-dz-snap="${idx}" title="Snap rectangle to whole plank widths &amp; beam rows">Snap</button>` : ''}
+                  <button class="btn btn-sm btn-danger" data-dz-del="${idx}">×</button>
+                </div>
               </div>
               ${
                 Array.isArray(z.points)
@@ -818,6 +943,44 @@ class LoftCADApp {
                 <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(hz.y)}" data-hz="${idx}:y" /></div>
                 <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(hz.w)}" data-hz="${idx}:w" /></div>
                 <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(hz.h)}" data-hz="${idx}:h" /></div>
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div class="section-group">
+        <div class="section-header">
+          <span>Existing Flooring (No Coverage Needed)</span>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sm btn-existing ${this.renderer2d.tool === 'draw-existing' ? 'active' : ''}" id="btnDrawExisting" title="Click and drag rectangles directly on 2D Plan">Draw Rect</button>
+            <button class="btn btn-sm" id="btnAddExisting">+ Add</button>
+          </div>
+        </div>
+        <div class="section-body">
+          ${
+            (p.existingFloorZones || []).length === 0
+              ? '<div class="hint-text">Draw rectangles on the 2D plan or click + Add for zones that already have floorboards.</div>'
+              : '<div class="hint-text">Subtracted from StoreFloor boards, beams &amp; supports. Use Snap to align with plank seams or joists.</div>'
+          }
+          ${(p.existingFloorZones || [])
+            .map(
+              (ef, idx) => `
+            <div class="item-card">
+              <div class="item-card-head">
+                <label class="check-label"><input type="checkbox" data-ef-en="${idx}" ${ef.enabled !== false ? 'checked' : ''} /> <input type="text" value="${String(ef.name || 'Existing Floor').replace(/"/g, '&quot;')}" data-ef-str="${idx}:name" class="input-compact" style="width:130px;font-weight:600;" /></label>
+                <div style="display:flex;gap:3px;">
+                  <button class="btn btn-sm" data-ef-snap="${idx}" title="Snap edges to current Snap target (Planks or Joists) &amp; Beam rows">Snap</button>
+                  <button class="btn btn-sm btn-danger" data-ef-del="${idx}">×</button>
+                </div>
+              </div>
+              <div class="field-grid-3">
+                <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(ef.x)}" data-ef="${idx}:x" /></div>
+                <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(ef.y)}" data-ef="${idx}:y" /></div>
+                <div class="field"><label>${this._uLabel('W (X)')}</label><input type="number" step="${step}" value="${this._uVal(ef.w)}" data-ef="${idx}:w" /></div>
+                <div class="field"><label>${this._uLabel('L (Y)')}</label><input type="number" step="${step}" value="${this._uVal(ef.h)}" data-ef="${idx}:h" /></div>
+                <div class="field"><label>Z Ht (mm)</label><input type="number" step="10" min="10" max="450" value="${ef.heightMm ?? 22}" data-ef-num="${idx}:heightMm" title="22 mm = direct on joists, 297 mm = raised flush" /></div>
               </div>
             </div>`
             )
@@ -867,6 +1030,9 @@ class LoftCADApp {
     bind('selBoardEdge', 'change', (el) => (sys.boardEdgeMode = el.value));
     bind('inpScrewsPerBoard', 'change', (el) => (sys.screwsPerBoard = Number(el.value)));
     bind('chkAlignModule', 'change', (el) => (sys.alignLengthToBoardModule = el.checked));
+    bind('chkAvoidThinPlanks', 'change', (el) => (sys.avoidThinPlanks = el.checked));
+    bind('inpMinPlankW', 'change', (el) => (sys.minPlankWidthMm = Math.max(40, Number(el.value) || 100)));
+    bind('inpMinPlankL', 'change', (el) => (sys.minPlankLengthMm = Math.max(40, Number(el.value) || 120)));
     bind('chkSafetyKerb', 'change', (el) => (sys.safetyKerbEnabled = el.checked));
     bind('inpKerbH', 'change', (el) => (sys.safetyKerbHeight = Number(el.value)));
     bind('inpNotchClr', 'change', (el) => (sys.diagonalNotchClearanceMm = Number(el.value)));
@@ -876,6 +1042,14 @@ class LoftCADApp {
     bind('inpGridOX', 'change', (el) => (grid.gridOffsetX = Number(el.value)));
     bind('inpGridOY', 'change', (el) => (grid.gridOffsetY = Number(el.value)));
     bind('inpBoardOX', 'change', (el) => (grid.boardOffsetX = Number(el.value)));
+
+    document.getElementById('btnOptBoardX').addEventListener('click', () => {
+      this._pushUndo();
+      const prices = this.project.system?.prices || DEFAULT_CONFIG.prices;
+      const optX = suggestOptimalBoardOffsetX(this.project, { prices });
+      this.project.grid.boardOffsetX = optX.boardOffsetX;
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    });
 
     const selRow = document.getElementById('selOverrideRow');
     const inpOv = document.getElementById('inpOverrideVal');
@@ -949,6 +1123,17 @@ class LoftCADApp {
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       });
     });
+    pane.querySelectorAll('[data-dz-snap]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.dataset.dzSnap);
+        const z = p.deckZones[idx];
+        if (!z) return;
+        this._pushUndo();
+        const snapped = snapDeckZoneToPlanks(z, p, this.solution);
+        Object.assign(z, snapped);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
     pane.querySelectorAll('[data-dz-del]').forEach((el) => {
       el.addEventListener('click', () => {
         this._pushUndo();
@@ -961,6 +1146,80 @@ class LoftCADApp {
         const [idxStr, field] = el.dataset.dz.split(':');
         this._pushUndo();
         p.deckZones[Number(idxStr)][field] = this._fromU(el.value);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+
+    document.getElementById('btnDrawExisting').addEventListener('click', () => {
+      this.setPlanTool('draw-existing');
+    });
+    document.getElementById('btnAddExisting').addEventListener('click', () => {
+      this._pushUndo();
+      if (!p.existingFloorZones) p.existingFloorZones = [];
+      const baseRect = {
+        x: this.solution?.deckBBox?.minX || 1200,
+        y: this.solution?.deckBBox?.minY || 1800,
+        w: 1200,
+        h: 1200,
+      };
+      const mode = this.renderer2d.snapMode === 'plank' ? 'plank' : 'joist';
+      const snapped = snapExistingFloorZone(baseRect, p, this.solution, mode);
+      p.existingFloorZones.push({
+        id: `ef-${Date.now()}`,
+        name: `Existing Floor ${p.existingFloorZones.length + 1}`,
+        ...snapped,
+        heightMm: 22,
+        enabled: true,
+      });
+      this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+    });
+    pane.querySelectorAll('[data-ef-en]').forEach((el) => {
+      el.addEventListener('change', () => {
+        this._pushUndo();
+        p.existingFloorZones[Number(el.dataset.efEn)].enabled = el.checked;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ef-snap]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.dataset.efSnap);
+        const ef = p.existingFloorZones[idx];
+        if (!ef) return;
+        this._pushUndo();
+        const mode = this.renderer2d.snapMode === 'plank' ? 'plank' : 'joist';
+        const snapped = snapExistingFloorZone(ef, p, this.solution, mode);
+        Object.assign(ef, snapped);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ef-del]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this._pushUndo();
+        p.existingFloorZones.splice(Number(el.dataset.efDel), 1);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ef]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.ef.split(':');
+        this._pushUndo();
+        p.existingFloorZones[Number(idxStr)][field] = this._fromU(el.value);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ef-str]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.efStr.split(':');
+        this._pushUndo();
+        p.existingFloorZones[Number(idxStr)][field] = el.value;
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-ef-num]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.efNum.split(':');
+        this._pushUndo();
+        p.existingFloorZones[Number(idxStr)][field] = Math.max(0, Number(el.value) || 0);
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       });
     });
@@ -1538,11 +1797,15 @@ class LoftCADApp {
       )
       .join('');
 
+    const existingTotalM2 = bom.existingFloor?.totalAreaM2 || 0;
+    const avoidedThin = bom.boards.skippedThinPlanksCount || 0;
+
     pane.innerHTML = `
       <div class="kpi-strip">
         <div class="kpi-box">
-          <div class="kpi-label">Boarded Area</div>
+          <div class="kpi-label">${existingTotalM2 > 0 ? 'New StoreFloor' : 'Boarded Area'}</div>
           <div class="kpi-val">${bom.loads.boardedAreaM2.toFixed(2)} m²</div>
+          ${existingTotalM2 > 0 ? `<div class="hint-text">+ ${existingTotalM2.toFixed(2)} m² existing</div>` : ''}
         </div>
         <div class="kpi-box">
           <div class="kpi-label">Estimated Total</div>
@@ -1602,7 +1865,7 @@ class LoftCADApp {
               <tr>
                 <td>
                   ${bom.boards.spec.shortName}<br/>
-                  <span class="hint-text">${bom.boards.laidCount} laid | ${bom.boards.packsNeeded}×${bom.boards.packSize}pk (${bom.boards.wastePct}% waste)</span>
+                  <span class="hint-text">${bom.boards.laidCount} laid | ${bom.boards.packsNeeded}×${bom.boards.packSize}pk (${bom.boards.wastePct}% waste)${avoidedThin > 0 ? ` • ${avoidedThin} thin cut(s) avoided` : ''}</span>
                 </td>
                 <td class="num">${bom.boards.purchased}</td>
                 <td class="num">£${bom.boards.cost.toFixed(2)}</td>
