@@ -1479,24 +1479,41 @@ export class PlanRenderer2D {
       ctx.fillRect(stl.x, stl.y, sbr.x - stl.x, sbr.y - stl.y);
       ctx.strokeRect(stl.x, stl.y, sbr.x - stl.x, sbr.y - stl.y);
       ctx.setLineDash([]);
-      if (sbr.x - stl.x > 40 && sbr.y - stl.y > 16) {
-        ctx.fillStyle = 'rgba(30, 64, 175, 0.72)';
-        ctx.font = '600 8.5px ui-monospace, monospace';
+      const stowW = sbr.x - stl.x;
+      const stowH = sbr.y - stl.y;
+      if (stowW > 36 && stowH > 18) {
+        const cx = (stl.x + sbr.x) * 0.5;
+        const cy = (stl.y + sbr.y) * 0.5;
+        ctx.font = '700 8px ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('LADDER STOW', (stl.x + sbr.x) * 0.5, (stl.y + sbr.y) * 0.5);
+        if (stowW < 76 && stowH >= 26) {
+          const tw = ctx.measureText('LADDER').width + 6;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+          ctx.fillRect(cx - tw * 0.5, cy - 10, tw, 20);
+          ctx.fillStyle = 'rgba(30, 64, 175, 0.85)';
+          ctx.fillText('LADDER', cx, cy - 4.5);
+          ctx.fillText('STOW', cx, cy + 4.5);
+        } else {
+          const lbl = stowW >= 76 ? 'LADDER STOW' : 'LADDER';
+          const tw = ctx.measureText(lbl).width + 6;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+          ctx.fillRect(cx - tw * 0.5, cy - 6, tw, 12);
+          ctx.fillStyle = 'rgba(30, 64, 175, 0.85)';
+          ctx.fillText(lbl, cx, cy);
+        }
       }
       ctx.restore();
     }
 
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+    ctx.fillStyle = 'rgba(241, 245, 249, 0.94)';
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.fillRect(tl.x, tl.y, rw, rh);
     ctx.strokeRect(tl.x, tl.y, rw, rh);
 
     // X diagonal cross inside hatch
-    ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(tl.x, tl.y);
@@ -1524,11 +1541,18 @@ export class PlanRenderer2D {
     }
     ctx.stroke();
 
-    ctx.fillStyle = '#1e293b';
-    ctx.font = '700 10px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('HATCH', tl.x + rw * 0.5, tl.y + rh * 0.5);
+    if (rw > 24 && rh > 16) {
+      const hcx = tl.x + rw * 0.5;
+      const hcy = tl.y + rh * 0.5;
+      ctx.font = '700 9.5px system-ui, sans-serif';
+      const htw = ctx.measureText('HATCH').width + 6;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.fillRect(hcx - htw * 0.5, hcy - 6.5, htw, 13);
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('HATCH', hcx, hcy);
+    }
   }
 
   _drawExclusions(ctx, project) {
@@ -1788,26 +1812,41 @@ export class PlanRenderer2D {
   _drawSectionLine(ctx, sec, widthX, lengthY) {
     const axis = sec.axis || 'y';
     const pos = sec.pos ?? 2400;
-    const a = axis === 'y' ? this.worldToScreen(-180, pos) : this.worldToScreen(pos, -180);
+    const a = axis === 'y' ? this.worldToScreen(-150, pos) : this.worldToScreen(pos, -140);
     const b =
       axis === 'y'
-        ? this.worldToScreen(widthX + 180, pos)
-        : this.worldToScreen(pos, lengthY + 180);
+        ? this.worldToScreen(widthX + 150, pos)
+        : this.worldToScreen(pos, lengthY + 140);
 
     ctx.save();
     ctx.strokeStyle = '#be185d';
-    ctx.lineWidth = 1.8;
-    ctx.setLineDash([10, 5, 2, 5]);
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([9, 5, 2, 5]);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.fillStyle = '#be185d';
-    ctx.font = '700 10.5px ui-monospace, monospace';
-    ctx.fillText('A', a.x + 4, a.y - 6);
-    ctx.fillText('A', b.x - 14, b.y - 6);
+    const drawMarker = (x, y) => {
+      ctx.fillStyle = '#be185d';
+      ctx.beginPath();
+      ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 9px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('A', x, y + 0.5);
+    };
+
+    if (axis === 'x') {
+      drawMarker(a.x + 12, a.y);
+      drawMarker(b.x + 12, b.y);
+    } else {
+      drawMarker(a.x, a.y - 10);
+      drawMarker(b.x, b.y - 10);
+    }
     ctx.restore();
   }
 
@@ -1818,19 +1857,24 @@ export class PlanRenderer2D {
     ctx.lineWidth = 1;
     ctx.font = '600 10.5px ui-monospace, monospace';
 
+    const ridgeInfo = sol.roofRidgeInfo || getRoofRidgeInfo(this.project.loft || {});
+    const hasLeftWallLabel =
+      (ridgeInfo.gableEnds || []).includes('x-min') || (ridgeInfo.hipEnds || []).includes('x-min');
+
     // Bottom loft width dimension
-    const l1 = this.worldToScreen(0, -240);
-    const l2 = this.worldToScreen(widthX, -240);
+    const l1 = this.worldToScreen(0, -250);
+    const l2 = this.worldToScreen(widthX, -250);
     ctx.beginPath();
     ctx.moveTo(l1.x, l1.y);
     ctx.lineTo(l2.x, l2.y);
     ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.fillText(`Loft X: ${this.fmtLen(widthX)}`, (l1.x + l2.x) * 0.5, l1.y + 13);
+    ctx.fillText(`Loft X: ${this.fmtLen(widthX)}`, (l1.x + l2.x) * 0.5, l1.y + 14);
 
-    // Left loft length dimension
-    const v1 = this.worldToScreen(-240, 0);
-    const v2 = this.worldToScreen(-240, lengthY);
+    // Left loft length dimension (extra clearance when Brick Gable / Hipped Eaves label sits on x-min)
+    const leftOffset = hasLeftWallLabel ? -380 : -240;
+    const v1 = this.worldToScreen(leftOffset, 0);
+    const v2 = this.worldToScreen(leftOffset, lengthY);
     ctx.beginPath();
     ctx.moveTo(v1.x, v1.y);
     ctx.lineTo(v2.x, v2.y);
@@ -1841,9 +1885,9 @@ export class PlanRenderer2D {
     ctx.fillText(`Loft Y: ${this.fmtLen(lengthY)}`, 0, 0);
     ctx.restore();
 
-    // Deck bounding box callout cleanly outside top loft edge
+    // Deck bounding box callout cleanly outside top loft edge with white halo
     if (sol.deckBBox.w > 0 && sol.deckBBox.h > 0) {
-      const dimY = Math.max(lengthY + 240, sol.deckBBox.maxY + 180);
+      const dimY = Math.max(lengthY + 290, sol.deckBBox.maxY + 220);
       const db1 = this.worldToScreen(sol.deckBBox.minX, dimY);
       const db2 = this.worldToScreen(sol.deckBBox.maxX, dimY);
       const e1 = this.worldToScreen(sol.deckBBox.minX, sol.deckBBox.maxY);
@@ -1863,12 +1907,17 @@ export class PlanRenderer2D {
       ctx.moveTo(db1.x, db1.y);
       ctx.lineTo(db2.x, db2.y);
       ctx.stroke();
+
+      const lbl = `Deck: ${this.fmtLen(sol.deckBBox.w)} × ${this.fmtLen(sol.deckBBox.h)}`;
+      const mx = (db1.x + db2.x) * 0.5;
+      const my = db1.y - 8;
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = 'rgba(250, 251, 253, 0.92)';
+      ctx.fillRect(mx - tw * 0.5, my - 7, tw, 14);
       ctx.fillStyle = '#1d4ed8';
-      ctx.fillText(
-        `Deck: ${this.fmtLen(sol.deckBBox.w)} × ${this.fmtLen(sol.deckBBox.h)}`,
-        (db1.x + db2.x) * 0.5,
-        db1.y - 6
-      );
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, mx, my);
     }
     ctx.restore();
   }

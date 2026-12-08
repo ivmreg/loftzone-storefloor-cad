@@ -14,21 +14,21 @@
         <h1>LoftZone StoreFloor CAD</h1>
         <div class="topbar-subtitle">3D Geometry, Layout Solver &amp; BOM</div>
       </div>
-      <span id="statusPill" class="status-pill ok">Valid</span>
+      <button type="button" id="statusPill" class="status-pill ok" title="Click to open Diagnostics">Valid</button>
     </div>
 
     <div class="topbar-controls">
       <select id="presetSelect" class="select-compact" title="Load loft preset" style="max-width:210px;">
-        <option value="my-real-loft">My Loft (Brick Gable + Hip, Video)</option>
-        <option value="my-loft-starter">My Loft Starter (4.8m × 3.6m)</option>
-        <option value="clean-baseline-48x36">Clean Baseline 4.8m × 3.6m</option>
-        <option value="w-truss-l-shape">W-Truss L-Shape (Supreme P5)</option>
+        <option value="my-real-loft">My Loft (Gable + Hip)</option>
+        <option value="my-loft-starter">Starter (4.8m × 3.6m)</option>
+        <option value="clean-baseline-48x36">Baseline (4.8m × 3.6m)</option>
+        <option value="w-truss-l-shape">W-Truss L-Shape (P5)</option>
       </select>
       <button id="btnUnitToggle" class="btn mono" title="Toggle display units (mm / m)">Units: mm</button>
       <span class="divider-v"></span>
-      <button id="btnUndo" class="btn" title="Undo last edit" disabled>Undo</button>
-      <button id="btnRedo" class="btn" title="Redo edit" disabled>Redo</button>
-      <button id="btnOptimiseGrid" class="btn" title="Auto-suggest optimal Grid X/Y offsets">Optimise Grid</button>
+      <button id="btnUndo" class="btn" title="Undo last edit (Ctrl+Z)" disabled>Undo</button>
+      <button id="btnRedo" class="btn" title="Redo edit (Ctrl+Y)" disabled>Redo</button>
+      <button id="btnOptimiseGrid" class="btn" title="Auto-optimise Grid Y &amp; Board X offsets">Optimise</button>
       <span class="divider-v"></span>
       <button id="btnImportJson" class="btn">Import</button>
       <input id="fileImportJson" type="file" accept=".json,application/json" style="display:none" />
@@ -43,7 +43,7 @@
     <aside class="sidebar sidebar-left">
       <div class="tabs" id="leftTabs">
         <button class="tab-btn active" data-tab="loft">Loft &amp; Roof</button>
-        <button class="tab-btn" data-tab="system">System &amp; Deck</button>
+        <button class="tab-btn" data-tab="system">Deck &amp; System</button>
         <button class="tab-btn" data-tab="obstacles">Obstacles</button>
       </div>
       <div class="sidebar-scroll">
@@ -57,52 +57,75 @@
     <section class="viewport-col">
       <div class="viewport-bar">
         <div class="view-group">
-          <button class="btn btn-sm active" data-viewmode="split">Split View</button>
+          <button class="btn btn-sm active" data-viewmode="split">Split</button>
           <button class="btn btn-sm" data-viewmode="plan">2D Plan</button>
-          <button class="btn btn-sm" data-viewmode="section">Cross-Section</button>
-          <button class="btn btn-sm" data-viewmode="iso">2.5D Isometric</button>
+          <button class="btn btn-sm" data-viewmode="section">Section</button>
+          <button class="btn btn-sm" data-viewmode="iso">3D Iso</button>
         </div>
 
+        <span class="divider-v"></span>
+
         <div class="view-group" id="planTools">
-          <button class="btn btn-sm active" data-tool="select">Select / Drag</button>
-          <button class="btn btn-sm btn-deck" data-tool="draw-deck" title="Click and drag on the 2D plan to place loft coverage (snaps to full planks W × L)">+ Draw Deck</button>
-          <button class="btn btn-sm btn-existing" data-tool="draw-existing" title="Click and drag on the 2D plan to mark existing flooring (no StoreFloor needed)">+ Existing Floor</button>
+          <button class="btn btn-sm active" data-tool="select" title="Select and drag handles">Select</button>
+          <button class="btn btn-sm btn-deck" data-tool="draw-deck" title="Click and drag on the 2D plan to place loft coverage (snaps to full planks W × L)">+ Deck</button>
+          <button class="btn btn-sm btn-existing" data-tool="draw-existing" title="Click and drag on the 2D plan to mark existing flooring (no StoreFloor needed)">+ Existing</button>
           <button class="btn btn-sm" data-tool="pan">Pan</button>
           <button class="btn btn-sm" data-tool="measure">Measure</button>
-          <button class="btn btn-sm" id="btnFitView">Fit</button>
-          <label class="layer-chip" style="margin-left:4px;">
-            <input type="checkbox" id="chkSnap" checked /> Snap:
+          <button class="btn btn-sm" id="btnFitView" title="Fit loft to view">Fit</button>
+        </div>
+
+        <span class="divider-v"></span>
+
+        <div class="view-group">
+          <label class="layer-chip" title="Toggle snap-to alignment">
+            <input type="checkbox" id="chkSnap" checked /> Snap
           </label>
           <select id="selSnapMode" class="select-compact" style="height:24px;font-size:11px;" title="Snap target for drawing and dragging">
-            <option value="full-plank" selected>Full Planks (W × L)</option>
+            <option value="full-plank" selected>Full Planks (W×L)</option>
             <option value="plank">Planks &amp; Half-Beams</option>
             <option value="joist">Joists &amp; Beams</option>
             <option value="grid50">50 mm Grid</option>
           </select>
         </div>
+      </div>
 
+      <div class="context-bar">
         <div class="view-group">
-          <span style="font-size:11px;color:var(--ink-muted);">Section:</span>
-          <select id="secAxisSelect" class="select-compact" style="height:24px;font-size:11px;">
+          <span class="ctx-label">Section:</span>
+          <select id="secAxisSelect" class="select-compact" style="height:23px;font-size:11px;">
             <option value="y">Slice Y (X profile)</option>
             <option value="x">Slice X (Y profile)</option>
           </select>
-          <input id="secPosRange" type="range" min="0" max="6400" step="25" style="width:95px;" />
-          <span id="secPosLabel" class="mono" style="font-size:11px;min-width:56px;">2675 mm</span>
+          <input id="secPosRange" type="range" min="0" max="6400" step="25" style="width:110px;" />
+          <span id="secPosLabel" class="mono" style="font-size:11px;min-width:54px;">2675 mm</span>
+        </div>
+
+        <div class="layers-menu-wrap" id="layersMenuWrap">
+          <button type="button" class="btn btn-sm" id="btnLayersToggle" aria-expanded="false">Layers (14/14) ▾</button>
+          <div class="layers-popover hidden" id="layersPopover">
+            <div class="layers-popover-head">
+              <span>2D Plan Layers</span>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-xs" id="btnLayersAll">All</button>
+                <button type="button" class="btn btn-xs" id="btnLayersClean">Clean</button>
+                <button type="button" class="btn btn-xs" id="btnLayersSubframe">Subframe</button>
+              </div>
+            </div>
+            <div class="layers-grid" id="layersStrip"></div>
+          </div>
         </div>
       </div>
 
-      <div class="layers-strip" id="layersStrip"></div>
+      <div class="draw-mode-banner hidden" id="drawModeBanner">
+        <span id="drawModeText">Draw Loft Coverage: click &amp; drag a rectangle (Shift = freehand • Esc = done)</span>
+        <button class="btn btn-sm" id="btnDrawDone">Done</button>
+      </div>
 
       <div class="canvas-stage mode-split" id="canvasStage">
         <div class="pane-wrap" id="wrapPlan">
           <canvas id="canvasPlan"></canvas>
           <div class="pane-overlay-top">
             <span class="pane-badge">2D CAD Plan (Z = 0 to Deck Top)</span>
-          </div>
-          <div class="draw-mode-banner hidden" id="drawModeBanner">
-            <span id="drawModeText">Draw Existing Floor: click &amp; drag a rectangle on the plan (Shift = freehand, Esc = done)</span>
-            <button class="btn btn-sm" id="btnDrawDone">Done</button>
           </div>
           <div class="cursor-hud" id="cursorHud">X: — | Y: — | Z_roof: — | Clear: —</div>
         </div>

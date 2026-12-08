@@ -2179,6 +2179,7 @@ export function suggestOptimalBoardOffsetX(project, configOverrides = {}) {
   const boardType = project.system?.boardType || 'superior_p4';
   const boardSpec = config.boards[boardType] || config.boards.superior_p4;
   const laidWidth = boardSpec.laidWidth;
+  const avoidThin = project.system?.avoidThinPlanks !== false;
   const minPlankW = Number(
     project.system?.minPlankWidthMm ?? config.thresholds.minPlankWidthMm ?? 100
   );
@@ -2187,35 +2188,48 @@ export function suggestOptimalBoardOffsetX(project, configOverrides = {}) {
   for (let off = 0; off < laidWidth; off += 10) {
     const trial = {
       ...project,
-      system: { ...(project.system || {}), avoidThinPlanks: false },
+      system: { ...(project.system || {}), avoidThinPlanks: avoidThin },
       grid: { ...(project.grid || {}), boardOffsetX: off },
     };
     const res = solveProject(trial, configOverrides);
     let minRippedW = laidWidth;
     let rippedCount = 0;
+    let cutPlanksCount = 0;
     for (const b of res.boards) {
       if (b.isRipped) {
         rippedCount += 1;
         if (b.w < minRippedW) minRippedW = b.w;
       }
+      if (b.isRipped || b.isShortened || b.isNotched) {
+        cutPlanksCount += 1;
+      }
     }
     const thinCount = res.thinPlanks.length;
+    const skippedCount = res.skippedThinPlanks.length;
     const narrowPenalty = minRippedW < minPlankW ? (minPlankW - minRippedW) * 25 : 0;
-    const score =
-      res.errors.length * 10000 +
-      thinCount * 1000 +
-      narrowPenalty +
-      rippedCount * 15 +
-      res.boards.length * 20 +
-      off * 0.01;
+    const score = avoidThin
+      ? res.errors.length * 10000 +
+        cutPlanksCount * 60 +
+        rippedCount * 45 +
+        res.boards.length * 40 +
+        skippedCount * 10 +
+        off * 0.01
+      : res.errors.length * 10000 +
+        thinCount * 1000 +
+        narrowPenalty +
+        rippedCount * 15 +
+        res.boards.length * 20 +
+        off * 0.01;
 
     if (!best || score < best.score) {
       best = {
         boardOffsetX: off,
         score,
         thinCount,
+        skippedCount,
         minRippedWidthMm: Math.round(minRippedW * 10) / 10,
         rippedCount,
+        cutPlanksCount,
         boardCount: res.boards.length,
       };
     }
@@ -2224,8 +2238,10 @@ export function suggestOptimalBoardOffsetX(project, configOverrides = {}) {
     best || {
       boardOffsetX: 0,
       thinCount: 0,
+      skippedCount: 0,
       minRippedWidthMm: laidWidth,
       rippedCount: 0,
+      cutPlanksCount: 0,
       boardCount: 0,
     }
   );

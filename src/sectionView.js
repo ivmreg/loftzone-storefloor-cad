@@ -136,7 +136,7 @@ export class SectionViewRenderer {
     const padL = 54;
     const padR = 24;
     const padT = 34;
-    const padB = 34;
+    const padB = 38;
     const drawW = Math.max(120, w - padL - padR);
     const drawH = Math.max(100, h - padT - padB);
     const scale = Math.min(drawW / spanH, drawH / (maxZ - minZ));
@@ -467,11 +467,18 @@ export class SectionViewRenderer {
         ctx.lineWidth = 1.5;
         ctx.fillRect(sx0, yTop, sw, yBot - yTop);
         ctx.strokeRect(sx0, yTop, sw, yBot - yTop);
-        if (sw > 30) {
-          ctx.fillStyle = kind === 'tank-stand' ? '#92400e' : '#334155';
+        if (sw > 28) {
+          const lbl = kind === 'tank-stand' ? (sw > 58 ? 'TANK STAND' : 'STAND') : 'EXCL';
+          const cx = sx0 + sw * 0.5;
+          const cy = (yTop + yBot) * 0.5;
           ctx.font = '700 8px system-ui, sans-serif';
+          const tw = ctx.measureText(lbl).width + 6;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+          ctx.fillRect(cx - tw * 0.5, cy - 6, tw, 12);
+          ctx.fillStyle = kind === 'tank-stand' ? '#92400e' : '#334155';
           ctx.textAlign = 'center';
-          ctx.fillText(kind === 'tank-stand' ? 'TANK STAND' : 'EXCL', sx0 + sw * 0.5, (yTop + yBot) * 0.5);
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, cx, cy);
         }
       }
       ctx.restore();
@@ -514,6 +521,7 @@ export class SectionViewRenderer {
 
     // Horizontal Collar Tie Beam & Clear-Height Callout
     const humanH = Number(p.system?.humanHeightMm ?? 1820);
+    let collarBadge = null;
     if (loft.collarTieEnabled && Number(loft.collarTieHeight) > 0) {
       const collarZ = Number(loft.collarTieHeight);
       const collarDepth = Number(loft.collarTieDepth ?? 100);
@@ -538,13 +546,16 @@ export class SectionViewRenderer {
         ctx.lineWidth = 1.4;
         ctx.fillRect(x0, yTop, x1 - x0, Math.max(3, yBot - yTop));
         ctx.strokeRect(x0, yTop, x1 - x0, Math.max(3, yBot - yTop));
+        ctx.restore();
 
         const collarClr = Math.round(collarZ - sol.deckTop);
-        ctx.fillStyle = collarClr >= humanH ? '#059669' : '#d97706';
-        ctx.font = '700 9.5px ui-monospace, monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`Collar Clear: ${collarClr} mm`, (x0 + x1) * 0.5, yBot + 12);
-        ctx.restore();
+        collarBadge = {
+          text: `Collar Clear: ${collarClr} mm`,
+          color: collarClr >= humanH ? '#059669' : '#b45309',
+          x: x1 + 8,
+          y: (yTop + yBot) * 0.5,
+          anchorX: x1,
+        };
       }
     }
 
@@ -571,6 +582,33 @@ export class SectionViewRenderer {
       this._drawHumanFigure(ctx, toSX(bestStandX), toSY(sol.deckTop), humanH * scale, humanH);
     }
 
+    // Draw Collar Clear leader badge cleanly outside roof slope so it never collides with rafters or human
+    if (collarBadge) {
+      ctx.save();
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      const tw = ctx.measureText(collarBadge.text).width + 10;
+      const bx = Math.min(w - tw - 10, collarBadge.x + 12);
+      const by = collarBadge.y;
+      ctx.strokeStyle = collarBadge.color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(collarBadge.anchorX + 2, by);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.strokeStyle = collarBadge.color;
+      ctx.lineWidth = 1;
+      ctx.fillRect(bx, by - 7.5, tw, 15);
+      ctx.strokeRect(bx, by - 7.5, tw, 15);
+      ctx.fillStyle = collarBadge.color;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(collarBadge.text, bx + 5, by + 0.5);
+      ctx.restore();
+    }
+
     // 11. Air Gap & Elevation Callouts (top-right, clear of badge)
     const airGap = sol.airGap;
     ctx.fillStyle = airGap >= 25 ? '#059669' : '#dc2626';
@@ -589,15 +627,20 @@ export class SectionViewRenderer {
     ctx.fillText(
       `Section Cut ${axis.toUpperCase()} = ${this.fmtLen(slicePos)} | Horizontal Span: ${axis === 'y' ? 'X' : 'Y'} (0 .. ${this.fmtLen(spanH)})`,
       w * 0.5,
-      h - 10
+      h - 12
     );
 
-    // Z-axis ticks on left
+    // Z-axis ticks on left (prevent overlapping 0 and deckTop when scale is compact)
     ctx.textAlign = 'right';
     ctx.fillStyle = '#64748b';
+    const deckSY = toSY(sol.deckTop);
+    const zeroSY = toSY(0);
+    const crowdDeckZero = Math.abs(zeroSY - deckSY) < 14;
     for (const zVal of [0, sol.deckTop, 1000, 2000]) {
-      const sy = toSY(zVal);
-      if (sy > padT + 8 && sy < h - padB - 6) {
+      let sy = toSY(zVal);
+      if (crowdDeckZero && zVal === 0) sy += 5;
+      if (crowdDeckZero && zVal === sol.deckTop) sy -= 3;
+      if (sy > padT + 8 && sy < h - padB - 4) {
         ctx.fillText(`${Math.round(zVal)}`, padL - 6, sy + 3);
       }
     }
@@ -637,11 +680,18 @@ export class SectionViewRenderer {
     ctx.lineTo(sx + pxHeight * 0.1, footSY);
     ctx.stroke();
 
-    // Height tag
-    ctx.fillStyle = '#334155';
+    // Height tag positioned cleanly beside torso with white halo so it never overlaps collar ties
+    const tag = `${(mmHeight / 1000).toFixed(2)}m`;
+    const tx = sx + pxHeight * 0.16 + 5;
+    const ty = (shoulderY + hipY) * 0.5;
     ctx.font = '600 9.5px ui-monospace, monospace';
+    const tw = ctx.measureText(tag).width + 6;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.fillRect(tx - 2, ty - 6.5, tw, 13);
+    ctx.fillStyle = '#334155';
     ctx.textAlign = 'left';
-    ctx.fillText(`${(mmHeight / 1000).toFixed(2)}m`, sx + headR + 5, headCY + 3);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag, tx + 1, ty + 0.5);
     ctx.restore();
   }
 }

@@ -28,6 +28,7 @@ class LoftCADApp {
     this.viewMode = 'split'; // 'split' | 'plan' | 'section' | 'iso'
     this.quickPlanksW = 4;
     this.quickPlanksL = 2;
+    this.openAccordions = new Set();
     this.undoStack = [];
     this.redoStack = [];
     this.solution = null;
@@ -245,6 +246,10 @@ class LoftCADApp {
   }
 
   _initTopBar() {
+    document.getElementById('statusPill')?.addEventListener('click', () => {
+      this._setRightTab('diagnostics');
+    });
+
     const presetSel = document.getElementById('presetSelect');
     if (presetSel.querySelector(`option[value="${this.project.id}"]`)) {
       presetSel.value = this.project.id;
@@ -533,6 +538,15 @@ class LoftCADApp {
       this.unit === 'm' ? `${(sec.pos / 1000).toFixed(2)} m` : `${Math.round(sec.pos)} mm`;
   }
 
+  _setRightTab(tabName) {
+    document.querySelectorAll('#rightTabs .tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.rtab === tabName);
+    });
+    document.querySelectorAll('.sidebar-right .tab-pane').forEach((p) => {
+      p.classList.toggle('active', p.dataset.rpane === tabName);
+    });
+  }
+
   _initTabs() {
     document.querySelectorAll('#leftTabs .tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -545,10 +559,7 @@ class LoftCADApp {
 
     document.querySelectorAll('#rightTabs .tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#rightTabs .tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('.sidebar-right .tab-pane').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.querySelector(`.sidebar-right .tab-pane[data-rpane="${btn.dataset.rtab}"]`).classList.add('active');
+        this._setRightTab(btn.dataset.rtab);
       });
     });
   }
@@ -557,9 +568,9 @@ class LoftCADApp {
     const defs = [
       ['joists', 'Joists', '#b4834b'],
       ['existingFloor', 'Existing Floor', '#64748b'],
-      ['exclusions', 'Fixed Obstacles', '#9a3412'],
+      ['exclusions', 'Obstacles', '#9a3412'],
       ['diagonals', 'Diagonals', '#dc2626'],
-      ['skylight', 'Skylight & Frustum', '#f59e0b'],
+      ['skylight', 'Skylight', '#f59e0b'],
       ['supports', 'Supports', '#2563eb'],
       ['beams', 'Cross-Beams', '#1d4ed8'],
       ['boards', 'Boards', '#c89b62'],
@@ -571,6 +582,20 @@ class LoftCADApp {
       ['dimensions', 'Dims', '#475569'],
     ];
     const strip = document.getElementById('layersStrip');
+    const toggleBtn = document.getElementById('btnLayersToggle');
+    const popover = document.getElementById('layersPopover');
+    const wrap = document.getElementById('layersMenuWrap');
+
+    const syncLayerUI = () => {
+      const activeCount = defs.filter(([k]) => this.renderer2d.layers[k]).length;
+      if (toggleBtn) {
+        toggleBtn.textContent = `Layers (${activeCount}/${defs.length}) ▾`;
+      }
+      strip.querySelectorAll('input[data-layer]').forEach((inp) => {
+        inp.checked = Boolean(this.renderer2d.layers[inp.dataset.layer]);
+      });
+    };
+
     strip.innerHTML = defs
       .map(
         ([k, label, col]) => `
@@ -585,9 +610,46 @@ class LoftCADApp {
     strip.querySelectorAll('input[data-layer]').forEach((inp) => {
       inp.addEventListener('change', () => {
         this.renderer2d.layers[inp.dataset.layer] = inp.checked;
+        syncLayerUI();
         this.renderer2d.render();
       });
     });
+
+    const applyPreset = (enabledKeys) => {
+      for (const [k] of defs) {
+        this.renderer2d.layers[k] = enabledKeys.includes(k);
+      }
+      syncLayerUI();
+      this.renderer2d.render();
+    };
+
+    document.getElementById('btnLayersAll')?.addEventListener('click', () => {
+      applyPreset(defs.map(([k]) => k));
+    });
+    document.getElementById('btnLayersClean')?.addEventListener('click', () => {
+      applyPreset(['existingFloor', 'exclusions', 'diagonals', 'skylight', 'boards', 'kerbs', 'hatch', 'dimensions']);
+    });
+    document.getElementById('btnLayersSubframe')?.addEventListener('click', () => {
+      applyPreset(['joists', 'existingFloor', 'exclusions', 'diagonals', 'supports', 'beams', 'hatch', 'dimensions']);
+    });
+
+    if (toggleBtn && popover && wrap) {
+      toggleBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const isOpen = !popover.classList.toggle('hidden');
+        toggleBtn.setAttribute('aria-expanded', String(isOpen));
+        toggleBtn.classList.toggle('active', isOpen);
+      });
+      document.addEventListener('click', (ev) => {
+        if (!wrap.contains(ev.target) && !popover.classList.contains('hidden')) {
+          popover.classList.add('hidden');
+          toggleBtn.setAttribute('aria-expanded', 'false');
+          toggleBtn.classList.remove('active');
+        }
+      });
+    }
+
+    syncLayerUI();
   }
 
   recomputeAndRender({ rebuildLeft = false, rebuildRight = true } = {}) {
@@ -606,10 +668,25 @@ class LoftCADApp {
     this._saveLocal();
   }
 
+  _groupWarnings(warnings) {
+    const byCode = new Map();
+    const order = [];
+    for (const w of warnings || []) {
+      const code = w.code || 'WARNING';
+      if (!byCode.has(code)) {
+        byCode.set(code, []);
+        order.push(code);
+      }
+      byCode.get(code).push(w);
+    }
+    return order.map((code) => ({ code, items: byCode.get(code) }));
+  }
+
   _updateStatusPill() {
     const pill = document.getElementById('statusPill');
     const errs = this.solution.errors.length;
-    const warns = this.solution.warnings.length;
+    const warnGroups = this._groupWarnings(this.solution.warnings);
+    const warns = warnGroups.length;
     document.getElementById('diagBadge').textContent = `(${errs + warns})`;
 
     pill.classList.remove('ok', 'warn', 'err');
@@ -693,7 +770,7 @@ class LoftCADApp {
               <label>Roof Profile</label>
               <select id="selRoofProfile">
                 <option value="gable" ${l.roofProfile === 'gable' ? 'selected' : ''}>Gable</option>
-                <option value="gable-hip" ${l.roofProfile === 'gable-hip' ? 'selected' : ''}>Gable + Hip (Semi-Detached)</option>
+                <option value="gable-hip" ${l.roofProfile === 'gable-hip' ? 'selected' : ''}>Gable + Hip</option>
                 <option value="mono-pitch" ${l.roofProfile === 'mono-pitch' ? 'selected' : ''}>Mono-Pitch</option>
                 <option value="hipped" ${l.roofProfile === 'hipped' ? 'selected' : ''}>Hipped</option>
               </select>
@@ -730,25 +807,29 @@ class LoftCADApp {
             <div class="field"><label>${this._uLabel('Ridge Pos')}</label><input id="inpRidgePos" type="number" step="${step}" value="${this._uVal(l.ridgePos)}" /></div>
           </div>
           <div class="field-grid">
-            <div class="field"><label>${this._uLabel('Eaves Vent Strip')}</label><input id="inpEavesVent" type="number" step="${step}" value="${this._uVal(l.eavesVentMargin)}" /></div>
-            <div class="field"><label>Insul. Above Joist (mm)</label><input id="inpInsul" type="number" step="10" value="${l.insulationDepthAboveJoist}" /></div>
+            <div class="field"><label>${this._uLabel('Eaves Vent')}</label><input id="inpEavesVent" type="number" step="${step}" value="${this._uVal(l.eavesVentMargin)}" /></div>
+            <div class="field"><label>Insul. Depth (mm)</label><input id="inpInsul" type="number" step="10" value="${l.insulationDepthAboveJoist}" /></div>
           </div>
-          <div class="check-row" style="margin-top:4px;gap:6px;flex-wrap:wrap;">
+          <div class="check-row" style="margin-top:2px;">
             <label class="check-label"><input type="checkbox" id="chkCollarEnabled" ${l.collarTieEnabled ? 'checked' : ''} /> Horizontal Collar Ties</label>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <label style="font-size:10.5px;color:var(--ink-muted);">Collar Underside Z (mm)</label>
-              <input id="inpCollarH" type="number" min="1200" max="3200" step="10" value="${l.collarTieHeight ?? 2000}" style="width:74px;" class="input-compact" ${l.collarTieEnabled ? '' : 'disabled'} />
-              ${
-                l.collarTieEnabled
-                  ? `<span class="mono" style="font-size:10.5px;color:${
-                      Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297)) >= (p.system?.humanHeightMm ?? 1820)
-                        ? '#059669'
-                        : '#d97706'
-                    };">Clear: ${Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297))} mm</span>`
-                  : ''
-              }
-            </div>
+            ${
+              l.collarTieEnabled
+                ? `<span class="mono" style="font-size:10.5px;font-weight:600;color:${
+                    Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297)) >= (p.system?.humanHeightMm ?? 1820)
+                      ? '#059669'
+                      : '#b45309'
+                  };">Clear: ${Math.round((l.collarTieHeight || 2000) - (this.solution?.deckTop || 297))} mm</span>`
+                : ''
+            }
           </div>
+          ${
+            l.collarTieEnabled
+              ? `<div class="field">
+                  <label>Collar Underside Z (mm)</label>
+                  <input id="inpCollarH" type="number" min="1200" max="3200" step="10" value="${l.collarTieHeight ?? 2000}" />
+                </div>`
+              : ''
+          }
         </div>
       </div>
 
@@ -876,7 +957,7 @@ class LoftCADApp {
     const pane = document.getElementById('paneSystem');
 
     const rowOptions = (this.solution?.beamRows || [])
-      .map((r) => `<option value="${r.rowId}">${r.rowId} (Y=${Math.round(r.y)} mm)</option>`)
+      .map((r) => `<option value="${r.rowId}">${r.rowId} (Y=${Math.round(r.y)})</option>`)
       .join('');
 
     const boardSpec =
@@ -885,118 +966,31 @@ class LoftCADApp {
       DEFAULT_CONFIG.boards.superior_p4;
     const laidW = boardSpec.laidWidth;
     const boardLen = boardSpec.length;
+    const gridMeta =
+      grid.gridOffsetX || grid.gridOffsetY || grid.boardOffsetX
+        ? `X:${grid.gridOffsetX || 0}, Y:${grid.gridOffsetY || 0}, B:${grid.boardOffsetX || 0}`
+        : 'Default (0)';
+    const heavyCount = (p.heavyTrafficZones || []).length;
+    const accOpen = (key) => (this.openAccordions.has(key) ? 'open' : '');
 
     pane.innerHTML = `
       <div class="section-group">
-        <div class="section-header"><span>StoreFloor Hardware &amp; Boards</span></div>
-        <div class="section-body">
-          <div class="field-grid">
-            <div class="field">
-              <label>Support System</label>
-              <select id="selSupportPreset">
-                <option value="standard" ${sys.supportPreset === 'standard' ? 'selected' : ''}>Standard (279 mm)</option>
-                <option value="compact" ${sys.supportPreset === 'compact' ? 'selected' : ''}>Compact (159 mm)</option>
-                <option value="custom" ${sys.supportPreset === 'custom' ? 'selected' : ''}>Custom Height</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Elevation (mm)</label>
-              <input id="inpSupportH" type="number" min="80" max="500" value="${sys.supportHeight}" />
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Loft Board Type</label>
-            <select id="selBoardType">
-              <option value="superior_p4" ${sys.boardType === 'superior_p4' ? 'selected' : ''}>Superior P4 (1220×310 laid, pack of 3)</option>
-              <option value="supreme_p5" ${sys.boardType === 'supreme_p5' ? 'selected' : ''}>Supreme P5 (1200×320 laid, moisture-res)</option>
-            </select>
-          </div>
-
-          <div class="field-grid">
-            <div class="field">
-              <label>Outer Edge Boards</label>
-              <select id="selBoardEdge">
-                <option value="whole-boards" ${sys.boardEdgeMode !== 'rip-to-edge' ? 'selected' : ''}>Whole Boards</option>
-                <option value="rip-to-edge" ${sys.boardEdgeMode === 'rip-to-edge' ? 'selected' : ''}>Rip to Exact Edge</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Screws / Board (3–6)</label>
-              <input id="inpScrewsPerBoard" type="number" min="3" max="6" value="${sys.screwsPerBoard ?? 4}" />
-            </div>
-          </div>
-
-          <div class="check-row">
-            <label class="check-label"><input type="checkbox" id="chkAlignModule" ${sys.alignLengthToBoardModule !== false ? 'checked' : ''} /> Snap modular lengths (600/610 mm)</label>
-          </div>
-
-          <div class="check-row">
-            <label class="check-label" title="Skip narrow or short sliver boards &amp; merge unaffected full boards around obstacles"><input type="checkbox" id="chkAvoidThinPlanks" ${sys.avoidThinPlanks !== false ? 'checked' : ''} /> Avoid Thin Cut Planks</label>
-            <div style="display:flex;gap:4px;align-items:center;">
-              <input id="inpMinPlankW" type="number" min="40" max="250" step="10" value="${sys.minPlankWidthMm ?? 100}" style="width:52px;" class="input-compact" title="Min plank width (mm)" />
-              <span class="hint-text">×</span>
-              <input id="inpMinPlankL" type="number" min="40" max="400" step="10" value="${sys.minPlankLengthMm ?? 120}" style="width:52px;" class="input-compact" title="Min plank length (mm)" />
-            </div>
-          </div>
-
-          <div class="check-row">
-            <label class="check-label"><input type="checkbox" id="chkSafetyKerb" ${sys.safetyKerbEnabled !== false ? 'checked' : ''} /> Safety Kerb at Laylight</label>
-            <input id="inpKerbH" type="number" min="100" max="150" value="${sys.safetyKerbHeight ?? 120}" style="width:68px;" class="input-compact" />
-          </div>
-
-          <div class="field-grid-3">
-            <div class="field"><label>Notch Clr (mm)</label><input id="inpNotchClr" type="number" min="0" max="50" value="${sys.diagonalNotchClearanceMm ?? 10}" /></div>
-            <div class="field"><label>Low Head (mm)</label><input id="inpLowHead" type="number" min="600" max="2200" value="${sys.lowHeadroomMm ?? 1200}" /></div>
-            <div class="field"><label>Person (mm)</label><input id="inpHumanH" type="number" min="1200" max="2200" value="${sys.humanHeightMm ?? 1820}" /></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="section-group">
         <div class="section-header">
-          <span>Grid Alignment &amp; Row Overrides</span>
-          <button class="btn btn-sm" id="btnOptBoardX" title="Shift board seams along X to avoid thin rip strips">Snap Planks (Opt X)</button>
-        </div>
-        <div class="section-body">
-          <div class="field-grid-3">
-            <div class="field"><label>Grid Off X</label><input id="inpGridOX" type="number" step="50" value="${grid.gridOffsetX || 0}" /></div>
-            <div class="field"><label>Grid Off Y</label><input id="inpGridOY" type="number" step="10" value="${grid.gridOffsetY || 0}" /></div>
-            <div class="field"><label>Board Off X</label><input id="inpBoardOX" type="number" step="10" value="${grid.boardOffsetX || 0}" /></div>
-          </div>
-          <div class="field-grid">
-            <div class="field">
-              <label>Shift Row Y</label>
-              <select id="selOverrideRow">${rowOptions}</select>
-            </div>
-            <div class="field">
-              <label>Delta Y (mm)</label>
-              <div style="display:flex;gap:4px;">
-                <input id="inpOverrideVal" type="number" step="10" value="0" />
-                <button class="btn btn-sm" id="btnApplyRowShift">Set</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="section-group">
-        <div class="section-header">
-          <span>Deck Zones &amp; Cutouts</span>
-          <div style="display:flex;gap:4px;">
-            <button class="btn btn-sm btn-deck ${this.renderer2d.tool === 'draw-deck' ? 'active' : ''}" id="btnDrawDeck" title="Click and drag on 2D Plan to draw loft coverage snapped to Full Planks (W × L)">Draw Deck</button>
-            <button class="btn btn-sm" id="btnAddDeckL">+L</button>
-            <button class="btn btn-sm" id="btnAddCutout">+Cutout</button>
+          <span>Deck Coverage</span>
+          <div style="display:flex;gap:3px;">
+            <button class="btn btn-sm btn-deck ${this.renderer2d.tool === 'draw-deck' ? 'active' : ''}" id="btnDrawDeck" title="Click and drag on 2D Plan to draw loft coverage snapped to Full Planks (W × L)">Draw</button>
+            <button class="btn btn-sm" id="btnAddDeckL" title="Add L-shape polygon zone">+L</button>
+            <button class="btn btn-sm" id="btnAddCutout" title="Add rectangular deck cutout">+Cut</button>
           </div>
         </div>
         <div class="section-body">
           <div class="full-plank-placer">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-              <strong style="font-size:11px;color:#1e3a8a;">Place Full Planks (W × L):</strong>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <strong style="font-size:11px;color:#1e3a8a;white-space:nowrap;">Full Planks (W×L):</strong>
               <div style="display:flex;align-items:center;gap:4px;">
-                <input id="inpPlacePlanksW" type="number" min="1" max="30" step="1" value="${this.quickPlanksW}" class="input-compact" style="width:46px;height:24px;" title="Full planks width (along X)" />
+                <input id="inpPlacePlanksW" type="number" min="1" max="30" step="1" value="${this.quickPlanksW}" class="input-compact" style="width:44px;height:24px;" title="Full planks width (along X)" />
                 <span class="hint-text">×</span>
-                <input id="inpPlacePlanksL" type="number" min="1" max="20" step="1" value="${this.quickPlanksL}" class="input-compact" style="width:46px;height:24px;" title="Full planks length (along Y)" />
+                <input id="inpPlacePlanksL" type="number" min="1" max="20" step="1" value="${this.quickPlanksL}" class="input-compact" style="width:44px;height:24px;" title="Full planks length (along Y)" />
                 <button class="btn btn-sm btn-primary" id="btnPlaceFullPlanks" style="height:24px;">+ Place</button>
               </div>
             </div>
@@ -1041,9 +1035,151 @@ class LoftCADApp {
             </div>`;
             })
             .join('')}
+        </div>
+      </div>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
-            <strong style="font-size:11px;color:var(--ink-muted);">Heavy-Traffic Zones (1 Uni / Beam)</strong>
+      <div class="section-group">
+        <div class="section-header"><span>Hardware &amp; Boards</span></div>
+        <div class="section-body">
+          <div class="field-grid">
+            <div class="field">
+              <label>Support System</label>
+              <select id="selSupportPreset">
+                <option value="standard" ${sys.supportPreset === 'standard' ? 'selected' : ''}>Standard (279mm)</option>
+                <option value="compact" ${sys.supportPreset === 'compact' ? 'selected' : ''}>Compact (159mm)</option>
+                <option value="custom" ${sys.supportPreset === 'custom' ? 'selected' : ''}>Custom</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Elevation (mm)</label>
+              <input id="inpSupportH" type="number" min="80" max="500" value="${sys.supportHeight}" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Loft Board Type</label>
+            <select id="selBoardType">
+              <option value="superior_p4" ${sys.boardType === 'superior_p4' ? 'selected' : ''}>Superior P4 (1220×310, 3pk)</option>
+              <option value="supreme_p5" ${sys.boardType === 'supreme_p5' ? 'selected' : ''}>Supreme P5 (1200×320, MR)</option>
+            </select>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label>Outer Edge Boards</label>
+              <select id="selBoardEdge">
+                <option value="whole-boards" ${sys.boardEdgeMode !== 'rip-to-edge' ? 'selected' : ''}>Whole Boards</option>
+                <option value="rip-to-edge" ${sys.boardEdgeMode === 'rip-to-edge' ? 'selected' : ''}>Rip to Edge</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Screws / Board (3–6)</label>
+              <input id="inpScrewsPerBoard" type="number" min="3" max="6" value="${sys.screwsPerBoard ?? 4}" />
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check-label"><input type="checkbox" id="chkAlignModule" ${sys.alignLengthToBoardModule !== false ? 'checked' : ''} /> Snap modular lengths (600/610 mm)</label>
+          </div>
+
+          <div class="check-row">
+            <label class="check-label" title="Skip narrow or short sliver boards &amp; merge unaffected full boards around obstacles"><input type="checkbox" id="chkAvoidThinPlanks" ${sys.avoidThinPlanks !== false ? 'checked' : ''} /> Avoid Thin Planks</label>
+            <div style="display:flex;gap:3px;align-items:center;">
+              <input id="inpMinPlankW" type="number" min="40" max="250" step="10" value="${sys.minPlankWidthMm ?? 100}" style="width:48px;height:24px;" class="input-compact" title="Min plank width (mm)" />
+              <span class="hint-text">×</span>
+              <input id="inpMinPlankL" type="number" min="40" max="400" step="10" value="${sys.minPlankLengthMm ?? 120}" style="width:48px;height:24px;" class="input-compact" title="Min plank length (mm)" />
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check-label"><input type="checkbox" id="chkSafetyKerb" ${sys.safetyKerbEnabled !== false ? 'checked' : ''} /> Safety Kerb at Laylight</label>
+            <input id="inpKerbH" type="number" min="100" max="150" value="${sys.safetyKerbHeight ?? 120}" style="width:62px;height:24px;" class="input-compact" />
+          </div>
+
+          <div class="field-grid-3">
+            <div class="field"><label>Notch (mm)</label><input id="inpNotchClr" type="number" min="0" max="50" value="${sys.diagonalNotchClearanceMm ?? 10}" /></div>
+            <div class="field"><label>Headroom</label><input id="inpLowHead" type="number" min="600" max="2200" value="${sys.lowHeadroomMm ?? 1200}" /></div>
+            <div class="field"><label>Person (mm)</label><input id="inpHumanH" type="number" min="1200" max="2200" value="${sys.humanHeightMm ?? 1820}" /></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-group">
+        <div class="section-header">
+          <span>Existing Floor</span>
+          <div style="display:flex;gap:3px;">
+            <button class="btn btn-sm btn-existing ${this.renderer2d.tool === 'draw-existing' ? 'active' : ''}" id="btnDrawExisting" title="Click and drag rectangles directly on 2D Plan">Draw</button>
+            <button class="btn btn-sm" id="btnAddExisting">+ Add</button>
+          </div>
+        </div>
+        <div class="section-body">
+          ${
+            (p.existingFloorZones || []).length === 0
+              ? '<div class="hint-text">Draw or add zones that already have floorboards (excluded from BOM).</div>'
+              : '<div class="hint-text">Subtracted from StoreFloor boards, beams &amp; supports.</div>'
+          }
+          ${(p.existingFloorZones || [])
+            .map(
+              (ef, idx) => `
+            <div class="item-card">
+              <div class="item-card-head">
+                <label class="check-label"><input type="checkbox" data-ef-en="${idx}" ${ef.enabled !== false ? 'checked' : ''} /> <input type="text" value="${String(ef.name || 'Existing Floor').replace(/"/g, '&quot;')}" data-ef-str="${idx}:name" class="input-compact" style="width:136px;height:24px;font-weight:600;" /></label>
+                <div style="display:flex;gap:3px;">
+                  <button class="btn btn-sm" data-ef-snap="${idx}" title="Snap edges to current Snap mode">Snap</button>
+                  <button class="btn btn-sm btn-danger" data-ef-del="${idx}">×</button>
+                </div>
+              </div>
+              <div class="field-grid-3">
+                <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(ef.x)}" data-ef="${idx}:x" /></div>
+                <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(ef.y)}" data-ef="${idx}:y" /></div>
+                <div class="field"><label>${this._uLabel('W (X)')}</label><input type="number" step="${step}" value="${this._uVal(ef.w)}" data-ef="${idx}:w" /></div>
+                <div class="field"><label>${this._uLabel('L (Y)')}</label><input type="number" step="${step}" value="${this._uVal(ef.h)}" data-ef="${idx}:h" /></div>
+                <div class="field"><label>Z Ht (mm)</label><input type="number" step="10" min="10" max="450" value="${ef.heightMm ?? 22}" data-ef-num="${idx}:heightMm" title="22 mm = direct on joists, 297 mm = raised flush" /></div>
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <details class="section-group" data-acc="grid" ${accOpen('grid')}>
+        <summary class="section-header">
+          <span>Grid &amp; Row Offsets</span>
+          <span class="summary-meta mono">${gridMeta}</span>
+        </summary>
+        <div class="section-body">
+          <div style="display:flex;justify-content:flex-end;">
+            <button class="btn btn-sm" id="btnOptBoardX" title="Shift board seams along X to minimise cuts &amp; thin strips">Auto-Snap Planks (Opt X)</button>
+          </div>
+          <div class="field-grid-3">
+            <div class="field"><label>Grid Off X</label><input id="inpGridOX" type="number" step="50" value="${grid.gridOffsetX || 0}" /></div>
+            <div class="field"><label>Grid Off Y</label><input id="inpGridOY" type="number" step="10" value="${grid.gridOffsetY || 0}" /></div>
+            <div class="field"><label>Board Off X</label><input id="inpBoardOX" type="number" step="10" value="${grid.boardOffsetX || 0}" /></div>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label>Shift Row Y</label>
+              <select id="selOverrideRow">${rowOptions}</select>
+            </div>
+            <div class="field">
+              <label>Delta Y (mm)</label>
+              <div style="display:flex;gap:4px;">
+                <input id="inpOverrideVal" type="number" step="10" value="0" />
+                <button class="btn btn-sm" id="btnApplyRowShift">Set</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="section-group" data-acc="heavy" ${accOpen('heavy')}>
+        <summary class="section-header">
+          <span>Heavy-Traffic Zones</span>
+          <span class="summary-meta">${heavyCount} zone${heavyCount === 1 ? '' : 's'}</span>
+        </summary>
+        <div class="section-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span class="hint-text">Adds 1 intermediate Uni-Support per Cross-Beam.</span>
             <button class="btn btn-sm" id="btnAddHeavy">+ Zone</button>
           </div>
           ${(p.heavyTrafficZones || [])
@@ -1064,48 +1200,13 @@ class LoftCADApp {
             )
             .join('')}
         </div>
-      </div>
+      </details>
 
-      <div class="section-group">
-        <div class="section-header">
-          <span>Existing Flooring (No Coverage Needed)</span>
-          <div style="display:flex;gap:4px;">
-            <button class="btn btn-sm btn-existing ${this.renderer2d.tool === 'draw-existing' ? 'active' : ''}" id="btnDrawExisting" title="Click and drag rectangles directly on 2D Plan">Draw Rect</button>
-            <button class="btn btn-sm" id="btnAddExisting">+ Add</button>
-          </div>
-        </div>
-        <div class="section-body">
-          ${
-            (p.existingFloorZones || []).length === 0
-              ? '<div class="hint-text">Draw rectangles on the 2D plan or click + Add for zones that already have floorboards.</div>'
-              : '<div class="hint-text">Subtracted from StoreFloor boards, beams &amp; supports. Use Snap to align with plank seams or joists.</div>'
-          }
-          ${(p.existingFloorZones || [])
-            .map(
-              (ef, idx) => `
-            <div class="item-card">
-              <div class="item-card-head">
-                <label class="check-label"><input type="checkbox" data-ef-en="${idx}" ${ef.enabled !== false ? 'checked' : ''} /> <input type="text" value="${String(ef.name || 'Existing Floor').replace(/"/g, '&quot;')}" data-ef-str="${idx}:name" class="input-compact" style="width:130px;font-weight:600;" /></label>
-                <div style="display:flex;gap:3px;">
-                  <button class="btn btn-sm" data-ef-snap="${idx}" title="Snap edges to current Snap target (Planks or Joists) &amp; Beam rows">Snap</button>
-                  <button class="btn btn-sm btn-danger" data-ef-del="${idx}">×</button>
-                </div>
-              </div>
-              <div class="field-grid-3">
-                <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(ef.x)}" data-ef="${idx}:x" /></div>
-                <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(ef.y)}" data-ef="${idx}:y" /></div>
-                <div class="field"><label>${this._uLabel('W (X)')}</label><input type="number" step="${step}" value="${this._uVal(ef.w)}" data-ef="${idx}:w" /></div>
-                <div class="field"><label>${this._uLabel('L (Y)')}</label><input type="number" step="${step}" value="${this._uVal(ef.h)}" data-ef="${idx}:h" /></div>
-                <div class="field"><label>Z Ht (mm)</label><input type="number" step="10" min="10" max="450" value="${ef.heightMm ?? 22}" data-ef-num="${idx}:heightMm" title="22 mm = direct on joists, 297 mm = raised flush" /></div>
-              </div>
-            </div>`
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <div class="section-group">
-        <div class="section-header"><span>Editable Component Prices (£)</span></div>
+      <details class="section-group" data-acc="prices" ${accOpen('prices')}>
+        <summary class="section-header">
+          <span>Component Prices (£)</span>
+          <span class="summary-meta">Editable</span>
+        </summary>
         <div class="section-body">
           <div class="field-grid">
             <div class="field"><label>Cross-Beam (£)</label><input type="number" step="0.01" value="${prices.crossBeam}" data-price="crossBeam" /></div>
@@ -1118,8 +1219,15 @@ class LoftCADApp {
             <div class="field"><label>Kerb (£/m)</label><input type="number" step="0.01" value="${prices.kerbTimberPerM}" data-price="kerbTimberPerM" /></div>
           </div>
         </div>
-      </div>
+      </details>
     `;
+
+    pane.querySelectorAll('details[data-acc]').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        if (det.open) this.openAccordions.add(det.dataset.acc);
+        else this.openAccordions.delete(det.dataset.acc);
+      });
+    });
 
     const bind = (id, ev, fn) => {
       const el = document.getElementById(id);
@@ -1449,25 +1557,29 @@ class LoftCADApp {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
 
+    const accOpen = (key, defOpen = false) =>
+      this.openAccordions.has(key) || (defOpen && !this.openAccordions.has(`closed:${key}`)) ? 'open' : '';
+
     pane.innerHTML = `
       <div class="section-group">
         <div class="section-header">
-          <span>Fixed Obstacles &amp; Exclusions</span>
-          <div style="display:flex;gap:3px;flex-wrap:wrap;">
-            <button class="btn btn-sm" id="btnAddChimney">+Chimney</button>
-            <button class="btn btn-sm" id="btnAddStand">+Stand</button>
-            <button class="btn btn-sm" id="btnAddRiser">+Pipes</button>
-            <button class="btn btn-sm" id="btnAddExcl">+Excl</button>
-          </div>
+          <span>Fixed Obstacles</span>
+          <span class="summary-meta">${(p.exclusionZones || []).length} item${(p.exclusionZones || []).length === 1 ? '' : 's'}</span>
         </div>
         <div class="section-body">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btnAddChimney">+ Chimney</button>
+            <button class="btn btn-sm" id="btnAddStand">+ Stand</button>
+            <button class="btn btn-sm" id="btnAddRiser">+ Pipes</button>
+            <button class="btn btn-sm" id="btnAddExcl">+ Excl</button>
+          </div>
           ${(p.exclusionZones || []).length === 0 ? '<div class="hint-text">No fixed floor exclusions (chimney, tank stand, vertical pipes).</div>' : ''}
           ${(p.exclusionZones || [])
             .map((ez, idx) => {
               const kind = ez.kind || 'exclusion';
               return `<div class="item-card">
                 <div class="item-card-head">
-                  <label class="check-label"><input type="checkbox" data-ez-en="${idx}" ${ez.enabled !== false ? 'checked' : ''} /> <input type="text" value="${esc(ez.label || 'Obstacle')}" data-ez-str="${idx}:label" class="input-compact" style="width:155px;font-weight:600;" /></label>
+                  <label class="check-label"><input type="checkbox" data-ez-en="${idx}" ${ez.enabled !== false ? 'checked' : ''} /> <input type="text" value="${esc(ez.label || 'Obstacle')}" data-ez-str="${idx}:label" class="input-compact" style="width:165px;height:24px;font-weight:600;" /></label>
                   <button class="btn btn-sm btn-danger" data-ez-del="${idx}">×</button>
                 </div>
                 <div class="field-grid-3">
@@ -1494,13 +1606,71 @@ class LoftCADApp {
 
       <div class="section-group">
         <div class="section-header">
-          <span>Diagonal Struts &amp; Trusses</span>
-          <div style="display:flex;gap:4px;">
-            <button class="btn btn-sm" id="btnAddStrut">+Strut</button>
-            <button class="btn btn-sm" id="btnAddTruss">+Truss</button>
-          </div>
+          <span>Loft Hatch &amp; Ladder</span>
+          <label class="check-label" style="text-transform:none;font-weight:500;"><input type="checkbox" id="chkHatchEnabled" ${hatch.enabled !== false ? 'checked' : ''} /> Active</label>
         </div>
         <div class="section-body">
+          <div class="field-grid">
+            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(hatch.x)}" data-hatch="x" /></div>
+            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(hatch.y)}" data-hatch="y" /></div>
+            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(hatch.w)}" data-hatch="w" /></div>
+            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(hatch.h)}" data-hatch="h" /></div>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label>Ladder Hinge</label>
+              <select id="selHatchHinge">
+                <option value="top" ${hatch.hingeEdge === 'top' ? 'selected' : ''}>Top (+Y)</option>
+                <option value="bottom" ${hatch.hingeEdge === 'bottom' ? 'selected' : ''}>Bottom (-Y)</option>
+                <option value="left" ${hatch.hingeEdge === 'left' ? 'selected' : ''}>Left (-X)</option>
+                <option value="right" ${hatch.hingeEdge === 'right' ? 'selected' : ''}>Right (+X)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>${this._uLabel('Ladder Stow')}</label>
+              <input type="number" step="${step}" value="${this._uVal(hatch.ladderStowageLength ?? 1100)}" data-hatch="ladderStowageLength" />
+            </div>
+          </div>
+          <div class="check-row" style="margin-top:2px;">
+            <label class="check-label"><input type="checkbox" id="chkHatchAutoCutout" ${hatch.autoCutout ? 'checked' : ''} /> Auto-frame deck around hatch</label>
+          </div>
+        </div>
+      </div>
+
+      <details class="section-group" data-obs-acc="skylight" ${accOpen('obs-skylight', sky.enabled !== false)}>
+        <summary class="section-header">
+          <span>Dual-Pane Skylight</span>
+          <span class="summary-meta">${sky.enabled !== false ? 'Active' : 'Off'}</span>
+        </summary>
+        <div class="section-body">
+          <label class="check-label"><input type="checkbox" id="chkSkyEnabled" ${sky.enabled !== false ? 'checked' : ''} /> Skylight &amp; Laylight Enabled</label>
+          <strong style="font-size:11px;color:var(--err);">Ceiling Laylight (Z = 0, No Step)</strong>
+          <div class="field-grid">
+            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.x)}" data-lay="x" /></div>
+            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.y)}" data-lay="y" /></div>
+            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.w)}" data-lay="w" /></div>
+            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.h)}" data-lay="h" /></div>
+          </div>
+          <strong style="font-size:11px;color:#0284c7;">Roof Skylight Pane (Z_roof)</strong>
+          <div class="field-grid">
+            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.x)}" data-roofp="x" /></div>
+            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.y)}" data-roofp="y" /></div>
+            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.w)}" data-roofp="w" /></div>
+            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.h)}" data-roofp="h" /></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="section-group" data-obs-acc="diags" ${accOpen('obs-diags', false)}>
+        <summary class="section-header">
+          <span>Struts &amp; Trusses</span>
+          <span class="summary-meta">${(p.diagonals || []).length} item${(p.diagonals || []).length === 1 ? '' : 's'}</span>
+        </summary>
+        <div class="section-body">
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sm" id="btnAddStrut">+ Strut</button>
+            <button class="btn btn-sm" id="btnAddTruss">+ Truss Array</button>
+          </div>
           ${(p.diagonals || [])
             .map((d, idx) =>
               d.mode === 'truss-array'
@@ -1538,75 +1708,20 @@ class LoftCADApp {
             )
             .join('')}
         </div>
-      </div>
+      </details>
 
-      <div class="section-group">
-        <div class="section-header">
-          <span>Unboxed Dual-Pane Skylight</span>
-          <label class="check-label"><input type="checkbox" id="chkSkyEnabled" ${sky.enabled !== false ? 'checked' : ''} /> Active</label>
-        </div>
+      <details class="section-group" data-obs-acc="services" ${accOpen('obs-services', false)}>
+        <summary class="section-header">
+          <span>Services (Pipes &amp; Cables)</span>
+          <span class="summary-meta">${(p.services || []).length} item${(p.services || []).length === 1 ? '' : 's'}</span>
+        </summary>
         <div class="section-body">
-          <strong style="font-size:11px;color:var(--err);">Ceiling Laylight (Z = 0, No Step)</strong>
-          <div class="field-grid">
-            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.x)}" data-lay="x" /></div>
-            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.y)}" data-lay="y" /></div>
-            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.w)}" data-lay="w" /></div>
-            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(sky.laylight.h)}" data-lay="h" /></div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btnAddPipe">+ Pipe</button>
+            <button class="btn btn-sm" id="btnAddCable">+ Cable</button>
+            <button class="btn btn-sm" id="btnAddTank">+ Tank</button>
+            <button class="btn btn-sm" id="btnAddLight">+ Light</button>
           </div>
-          <strong style="font-size:11px;color:#0284c7;">Roof Skylight Pane (Z_roof)</strong>
-          <div class="field-grid">
-            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.x)}" data-roofp="x" /></div>
-            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.y)}" data-roofp="y" /></div>
-            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.w)}" data-roofp="w" /></div>
-            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(sky.roofPane.h)}" data-roofp="h" /></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="section-group">
-        <div class="section-header">
-          <span>Loft Hatch &amp; Ladder</span>
-          <label class="check-label"><input type="checkbox" id="chkHatchEnabled" ${hatch.enabled !== false ? 'checked' : ''} /> Active</label>
-        </div>
-        <div class="section-body">
-          <div class="field-grid">
-            <div class="field"><label>${this._uLabel('X')}</label><input type="number" step="${step}" value="${this._uVal(hatch.x)}" data-hatch="x" /></div>
-            <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(hatch.y)}" data-hatch="y" /></div>
-            <div class="field"><label>${this._uLabel('W')}</label><input type="number" step="${step}" value="${this._uVal(hatch.w)}" data-hatch="w" /></div>
-            <div class="field"><label>${this._uLabel('H')}</label><input type="number" step="${step}" value="${this._uVal(hatch.h)}" data-hatch="h" /></div>
-          </div>
-          <div class="field-grid">
-            <div class="field">
-              <label>Ladder Hinge Edge</label>
-              <select id="selHatchHinge">
-                <option value="top" ${hatch.hingeEdge === 'top' ? 'selected' : ''}>Top (+Y)</option>
-                <option value="bottom" ${hatch.hingeEdge === 'bottom' ? 'selected' : ''}>Bottom (-Y)</option>
-                <option value="left" ${hatch.hingeEdge === 'left' ? 'selected' : ''}>Left (-X)</option>
-                <option value="right" ${hatch.hingeEdge === 'right' ? 'selected' : ''}>Right (+X)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>${this._uLabel('Ladder Stow')}</label>
-              <input type="number" step="${step}" value="${this._uVal(hatch.ladderStowageLength ?? 1100)}" data-hatch="ladderStowageLength" />
-            </div>
-          </div>
-          <div class="check-row" style="margin-top:4px;">
-            <label class="check-label"><input type="checkbox" id="chkHatchAutoCutout" ${hatch.autoCutout ? 'checked' : ''} /> Auto-frame deck around hatch</label>
-          </div>
-        </div>
-      </div>
-
-      <div class="section-group">
-        <div class="section-header">
-          <span>Services (Pipes / Cables / Tanks)</span>
-          <div style="display:flex;gap:3px;flex-wrap:wrap;">
-            <button class="btn btn-sm" id="btnAddPipe">+Pipe</button>
-            <button class="btn btn-sm" id="btnAddCable">+Cable</button>
-            <button class="btn btn-sm" id="btnAddTank">+Tank</button>
-            <button class="btn btn-sm" id="btnAddLight">+Light</button>
-          </div>
-        </div>
-        <div class="section-body">
           ${(p.services || [])
             .map((s, idx) => {
               let fieldsHTML = '';
@@ -1653,8 +1768,21 @@ class LoftCADApp {
             })
             .join('')}
         </div>
-      </div>
+      </details>
     `;
+
+    pane.querySelectorAll('details[data-obs-acc]').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        const key = `obs-${det.dataset.obsAcc}`;
+        if (det.open) {
+          this.openAccordions.add(key);
+          this.openAccordions.delete(`closed:${key}`);
+        } else {
+          this.openAccordions.delete(key);
+          this.openAccordions.add(`closed:${key}`);
+        }
+      });
+    });
 
     const addExclusion = (kind, label, defaults) => {
       this._pushUndo();
@@ -2188,9 +2316,10 @@ class LoftCADApp {
 
   _renderDiagnosticsPane() {
     const pane = document.getElementById('paneDiagnostics');
-    const items = [...this.solution.errors, ...this.solution.warnings];
+    const errors = this.solution.errors || [];
+    const warnGroups = this._groupWarnings(this.solution.warnings || []);
 
-    if (items.length === 0) {
+    if (errors.length === 0 && warnGroups.length === 0) {
       pane.innerHTML = `
         <div class="load-banner" style="background:var(--ok-soft);border-color:#a7f3d0;color:var(--ok);">
           <strong>Zero errors or warnings.</strong><br/>
@@ -2199,31 +2328,88 @@ class LoftCADApp {
       return;
     }
 
-    pane.innerHTML = `
-      <p class="hint-text" style="margin:0 0 8px;">Click any diagnostic below to pan and highlight its coordinate on the 2D Plan.</p>
-      <div class="diag-list">
-        ${items
-          .map(
-            (d, idx) => `
-          <button class="diag-item ${d.severity}" data-diag-idx="${idx}">
+    const focusOnPlan = (x, y) => {
+      if (this.viewMode !== 'split' && this.viewMode !== 'plan') {
+        this.setViewMode('split');
+      }
+      this.renderer2d.focusPoint(x, y);
+    };
+
+    const cards = [];
+
+    // 1. Hard errors first (always individual)
+    errors.forEach((d, idx) => {
+      cards.push(`
+        <button class="diag-item error" data-diag-err="${idx}">
+          <div class="diag-title">
+            <span class="diag-title-text">ERROR: ${d.title}</span>
+            <span class="diag-coord">(${Math.round(d.x)}, ${Math.round(d.y)})</span>
+          </div>
+          <div class="diag-detail">${d.detail}</div>
+        </button>`);
+    });
+
+    // 2. Advisories (single warnings shown directly; repeated same-code advisories grouped cleanly with focus chips)
+    const groupTitleFor = (code, count) => {
+      if (code === 'TIGHT_END_BEAM_ASSEMBLY') return `Constrained Beam Ends (${count})`;
+      if (code === 'THIN_CUT_PLANK') return `Thin Cut Planks (${count})`;
+      return `${code.replace(/_/g, ' ')} (${count})`;
+    };
+
+    const groupSummaryFor = (code, list) => {
+      if (code === 'TIGHT_END_BEAM_ASSEMBLY') {
+        return `Insufficient end clearance for Tri-Support on ${list.length} beam(s); assigned Uni-Support at end with backup Tri-Support on the next joist. Click a beam to locate it:`;
+      }
+      return `${list[0].detail} Click an item to inspect on the 2D Plan:`;
+    };
+
+    warnGroups.forEach((g, gIdx) => {
+      if (g.items.length === 1) {
+        const d = g.items[0];
+        cards.push(`
+          <button class="diag-item warning" data-diag-wg="${gIdx}:0">
             <div class="diag-title">
-              <span>${d.severity === 'error' ? 'ERROR' : 'WARN'}: ${d.title}</span>
-              <span class="mono" style="font-size:10px;opacity:0.8;">(${Math.round(d.x)}, ${Math.round(d.y)})</span>
+              <span class="diag-title-text">WARN: ${d.title}</span>
+              <span class="diag-coord">(${Math.round(d.x)}, ${Math.round(d.y)})</span>
             </div>
             <div class="diag-detail">${d.detail}</div>
-          </button>`
-          )
-          .join('')}
-      </div>
+          </button>`);
+      } else {
+        const chips = g.items
+          .map((item, iIdx) => {
+            const label = item.entityId || `(${Math.round(item.x)},${Math.round(item.y)})`;
+            return `<button type="button" class="diag-chip" data-diag-wg="${gIdx}:${iIdx}" title="${item.title} at (${Math.round(item.x)}, ${Math.round(item.y)}) mm">${label}</button>`;
+          })
+          .join('');
+        cards.push(`
+          <div class="diag-item warning" style="cursor:default;">
+            <div class="diag-title">
+              <span class="diag-title-text">WARN: ${groupTitleFor(g.code, g.items.length)}</span>
+              <span class="diag-coord">${g.items.length}×</span>
+            </div>
+            <div class="diag-detail">${groupSummaryFor(g.code, g.items)}</div>
+            <div class="diag-chip-row">${chips}</div>
+          </div>`);
+      }
+    });
+
+    pane.innerHTML = `
+      <p class="hint-text" style="margin:0 0 8px;">Click any card or badge below to locate it on the 2D Plan.</p>
+      <div class="diag-list">${cards.join('')}</div>
     `;
 
-    pane.querySelectorAll('[data-diag-idx]').forEach((btn) => {
+    pane.querySelectorAll('[data-diag-err]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const d = items[Number(btn.dataset.diagIdx)];
-        if (this.viewMode !== 'split' && this.viewMode !== 'plan') {
-          this.setViewMode('split');
-        }
-        this.renderer2d.focusPoint(d.x, d.y);
+        const d = errors[Number(btn.dataset.diagErr)];
+        if (d) focusOnPlan(d.x, d.y);
+      });
+    });
+
+    pane.querySelectorAll('[data-diag-wg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [gIdxStr, iIdxStr] = btn.dataset.diagWg.split(':');
+        const d = warnGroups[Number(gIdxStr)]?.items[Number(iIdxStr)];
+        if (d) focusOnPlan(d.x, d.y);
       });
     });
   }
