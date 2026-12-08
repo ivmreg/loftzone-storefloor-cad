@@ -985,13 +985,13 @@ class LoftCADApp {
         </div>
         <div class="section-body">
           <div class="full-plank-placer">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <strong style="font-size:11px;color:#1e3a8a;white-space:nowrap;">Full Planks (W×L):</strong>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+              <strong style="font-size:11px;color:#1e3a8a;white-space:nowrap;">Full Planks:</strong>
               <div style="display:flex;align-items:center;gap:4px;">
-                <input id="inpPlacePlanksW" type="number" min="1" max="30" step="1" value="${this.quickPlanksW}" class="input-compact" style="width:44px;height:24px;" title="Full planks width (along X)" />
+                <input id="inpPlacePlanksW" type="number" min="1" max="30" step="1" value="${this.quickPlanksW}" class="input-compact" style="width:48px;height:24px;padding:0 4px;" title="Full planks width (along X)" />
                 <span class="hint-text">×</span>
-                <input id="inpPlacePlanksL" type="number" min="1" max="20" step="1" value="${this.quickPlanksL}" class="input-compact" style="width:44px;height:24px;" title="Full planks length (along Y)" />
-                <button class="btn btn-sm btn-primary" id="btnPlaceFullPlanks" style="height:24px;">+ Place</button>
+                <input id="inpPlacePlanksL" type="number" min="1" max="20" step="1" value="${this.quickPlanksL}" class="input-compact" style="width:48px;height:24px;padding:0 4px;" title="Full planks length (along Y)" />
+                <button class="btn btn-sm btn-primary" id="btnPlaceFullPlanks" style="height:24px;padding:0 7px;">+ Place</button>
               </div>
             </div>
             <div id="placePlanksPreview" class="hint-text mono"></div>
@@ -1045,8 +1045,8 @@ class LoftCADApp {
             <div class="field">
               <label>Support System</label>
               <select id="selSupportPreset">
-                <option value="standard" ${sys.supportPreset === 'standard' ? 'selected' : ''}>Standard (279mm)</option>
-                <option value="compact" ${sys.supportPreset === 'compact' ? 'selected' : ''}>Compact (159mm)</option>
+                <option value="standard" ${sys.supportPreset === 'standard' ? 'selected' : ''}>Standard (279)</option>
+                <option value="compact" ${sys.supportPreset === 'compact' ? 'selected' : ''}>Compact (159)</option>
                 <option value="custom" ${sys.supportPreset === 'custom' ? 'selected' : ''}>Custom</option>
               </select>
             </div>
@@ -1083,11 +1083,11 @@ class LoftCADApp {
           </div>
 
           <div class="check-row">
-            <label class="check-label" title="Skip narrow or short sliver boards &amp; merge unaffected full boards around obstacles"><input type="checkbox" id="chkAvoidThinPlanks" ${sys.avoidThinPlanks !== false ? 'checked' : ''} /> Avoid Thin Planks</label>
+            <label class="check-label" title="Skip narrow or short sliver boards &amp; merge unaffected full boards around obstacles"><input type="checkbox" id="chkAvoidThinPlanks" ${sys.avoidThinPlanks !== false ? 'checked' : ''} /> Avoid Thin</label>
             <div style="display:flex;gap:3px;align-items:center;">
-              <input id="inpMinPlankW" type="number" min="40" max="250" step="10" value="${sys.minPlankWidthMm ?? 100}" style="width:48px;height:24px;" class="input-compact" title="Min plank width (mm)" />
+              <input id="inpMinPlankW" type="number" min="40" max="250" step="10" value="${sys.minPlankWidthMm ?? 100}" style="width:56px;height:24px;padding:0 4px;" class="input-compact" title="Min plank width (mm)" />
               <span class="hint-text">×</span>
-              <input id="inpMinPlankL" type="number" min="40" max="400" step="10" value="${sys.minPlankLengthMm ?? 120}" style="width:48px;height:24px;" class="input-compact" title="Min plank length (mm)" />
+              <input id="inpMinPlankL" type="number" min="40" max="400" step="10" value="${sys.minPlankLengthMm ?? 120}" style="width:56px;height:24px;padding:0 4px;" class="input-compact" title="Min plank length (mm)" />
             </div>
           </div>
 

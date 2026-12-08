@@ -1404,10 +1404,24 @@ export class PlanRenderer2D {
 
       const mx = (a.x + b.x) * 0.5;
       const my = (a.y + b.y) * 0.5;
+      const isVertical = Math.abs(b.y - a.y) > Math.abs(b.x - a.x);
+      const lbl = `KERB ${k.heightMm}mm`;
+      ctx.save();
+      ctx.font = '700 8.5px ui-monospace, monospace';
+      const tw = ctx.measureText(lbl).width + 6;
+      if (isVertical) {
+        ctx.translate(mx - k.nx * 9, my);
+        ctx.rotate(-Math.PI / 2);
+      } else {
+        ctx.translate(mx, my + k.ny * 10);
+      }
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.fillRect(-tw * 0.5, -6, tw, 12);
       ctx.fillStyle = '#065f46';
-      ctx.font = '700 10px ui-monospace, monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`KERB ${k.heightMm}mm`, mx + k.nx * 36, my - k.ny * 10);
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, 0, 0);
+      ctx.restore();
       ctx.restore();
     }
   }

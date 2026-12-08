@@ -73,31 +73,29 @@
           <button class="btn btn-sm" data-tool="measure">Measure</button>
           <button class="btn btn-sm" id="btnFitView" title="Fit loft to view">Fit</button>
         </div>
-
-        <span class="divider-v"></span>
-
-        <div class="view-group">
-          <label class="layer-chip" title="Toggle snap-to alignment">
-            <input type="checkbox" id="chkSnap" checked /> Snap
-          </label>
-          <select id="selSnapMode" class="select-compact" style="height:24px;font-size:11px;" title="Snap target for drawing and dragging">
-            <option value="full-plank" selected>Full Planks (W×L)</option>
-            <option value="plank">Planks &amp; Half-Beams</option>
-            <option value="joist">Joists &amp; Beams</option>
-            <option value="grid50">50 mm Grid</option>
-          </select>
-        </div>
       </div>
 
       <div class="context-bar">
         <div class="view-group">
           <span class="ctx-label">Section:</span>
           <select id="secAxisSelect" class="select-compact" style="height:23px;font-size:11px;">
-            <option value="y">Slice Y (X profile)</option>
-            <option value="x">Slice X (Y profile)</option>
+            <option value="y">Slice Y (X)</option>
+            <option value="x">Slice X (Y)</option>
           </select>
-          <input id="secPosRange" type="range" min="0" max="6400" step="25" style="width:110px;" />
-          <span id="secPosLabel" class="mono" style="font-size:11px;min-width:54px;">2675 mm</span>
+          <input id="secPosRange" type="range" min="0" max="6400" step="25" style="width:92px;" />
+          <span id="secPosLabel" class="mono" style="font-size:11px;min-width:50px;">2675 mm</span>
+        </div>
+
+        <div class="view-group">
+          <label class="layer-chip" title="Toggle snap-to alignment">
+            <input type="checkbox" id="chkSnap" checked /> Snap
+          </label>
+          <select id="selSnapMode" class="select-compact" style="height:23px;font-size:11px;" title="Snap target for drawing and dragging">
+            <option value="full-plank" selected>Full Planks (W×L)</option>
+            <option value="plank">Planks &amp; Half-Beams</option>
+            <option value="joist">Joists &amp; Beams</option>
+            <option value="grid50">50 mm Grid</option>
+          </select>
         </div>
 
         <div class="layers-menu-wrap" id="layersMenuWrap">
