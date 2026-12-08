@@ -17,6 +17,7 @@ import {
   suggestOptimalBoardOffsetX,
   snapExistingFloorZone,
   snapDeckZoneToPlanks,
+  createFullPlankDeckZone,
   packCutBeamsFFD,
 } from '../src/solver.js';
 import { computeBOM } from '../src/bom.js';
@@ -537,6 +538,84 @@ test('15. Split Whole Planks vs Cut Planks Counts, Stock Sheets, Costs & Worksho
   assert.ok(!htmlCombined.includes('Whole Planks (Uncut'));
 });
 
+test('16. Full-Plank (W × L) Deck Creation, Multi-Zone Phase-Lock & Full-Plank Snapping', () => {
+  // 1. Supreme P5 (320 x 1200): 4 x 2 full planks => 1280 x 2400 with 8 whole planks, 0 cut planks, 0 errors
+  const p5 = cloneProject(CLEAN_BASELINE_48X36);
+  p5.loft.widthX = 7200;
+  p5.loft.ridgePos = 3600;
+  p5.loft.lengthY = 6400;
+  p5.system.boardType = 'supreme_p5';
+  p5.system.boardEdgeMode = 'whole-boards';
+  p5.deckZones = [];
+  const zP5 = createFullPlankDeckZone(p5, null, { planksW: 4, planksL: 2, x: 1200, y: 1200 });
+  assert.equal(zP5.w, 1280);
+  assert.equal(zP5.h, 2400);
+  p5.deckZones.push(zP5);
+  const solP5 = solveProject(p5);
+  const bomP5 = computeBOM(p5, solP5);
+  assert.equal(solP5.errors.length, 0, `Expected 0 errors on P5 full-plank deck: ${JSON.stringify(solP5.errors)}`);
+  assert.equal(bomP5.boards.wholePlanksCount, 8);
+  assert.equal(bomP5.boards.cutPlanksCount, 0);
 
+  // 2. Auto-place second P5 full-plank deck zone (3 x 2): phase-locked, non-overlapping, 14 whole planks, 0 cut/thin planks
+  const zP5b = createFullPlankDeckZone(p5, solP5, { planksW: 3, planksL: 2 });
+  assert.equal(zP5b.w, 960);
+  assert.equal(zP5b.h, 2400);
+  assert.equal((zP5b.x - solP5.boardStartX) % 320, 0);
+  assert.equal((zP5b.y - solP5.boardStartY) % 1200, 0);
+  const overlapX = Math.max(0, Math.min(zP5.x + zP5.w, zP5b.x + zP5b.w) - Math.max(zP5.x, zP5b.x));
+  const overlapY = Math.max(0, Math.min(zP5.y + zP5.h, zP5b.y + zP5b.h) - Math.max(zP5.y, zP5b.y));
+  assert.equal(overlapX * overlapY, 0, 'Expected auto-placed second deck zone not to overlap first');
 
+  p5.deckZones.push(zP5b);
+  const solP5Multi = solveProject(p5);
+  const bomP5Multi = computeBOM(p5, solP5Multi);
+  assert.equal(solP5Multi.errors.length, 0, `Expected 0 errors on multi-zone full planks: ${JSON.stringify(solP5Multi.errors)}`);
+  assert.equal(solP5Multi.thinPlanks.length, 0);
+  assert.equal(bomP5Multi.boards.cutPlanksCount, 0);
+  assert.equal(bomP5Multi.boards.wholePlanksCount, 14);
 
+  // 3. Superior P4 (310 x 1220): 5 x 2 full planks => 1550 x 2440 even with alignLengthToBoardModule=true
+  const p4 = cloneProject(CLEAN_BASELINE_48X36);
+  p4.loft.widthX = 7200;
+  p4.loft.ridgePos = 3600;
+  p4.loft.lengthY = 6400;
+  p4.system.boardType = 'superior_p4';
+  p4.system.alignLengthToBoardModule = true;
+  p4.deckZones = [];
+  const zP4 = createFullPlankDeckZone(p4, null, { planksW: 5, planksL: 2, x: 1200, y: 1200 });
+  assert.equal(zP4.w, 1550);
+  assert.equal(zP4.h, 2440);
+  p4.deckZones.push(zP4);
+  const solP4 = solveProject(p4);
+  const bomP4 = computeBOM(p4, solP4);
+  assert.equal(solP4.errors.length, 0, `Expected 0 errors on P4 full-plank deck: ${JSON.stringify(solP4.errors)}`);
+  assert.equal(bomP4.boards.wholePlanksCount, 10);
+  assert.equal(bomP4.boards.cutPlanksCount, 0);
+
+  // 4. snapDeckZoneToPlanks fullLength=true vs fullLength=false on P5 and P4
+  const oddZone = { id: 'odd', x: 1200, y: 1200, w: 1700, h: 1900, enabled: true };
+  const sP5Full = snapDeckZoneToPlanks(oddZone, p5, solP5, { fullLength: true });
+  assert.equal(sP5Full.w, 1600);
+  assert.equal(sP5Full.h, 2400);
+
+  const sP5Half = snapDeckZoneToPlanks(oddZone, p5, solP5, { fullLength: false });
+  assert.equal(sP5Half.w, 1600);
+  assert.equal(sP5Half.h, 1800);
+
+  const sP4Full = snapDeckZoneToPlanks(oddZone, p4, solP4, { fullLength: true });
+  assert.equal(sP4Full.w, 1550);
+  assert.equal(sP4Full.h, 2440);
+
+  // 5. snapExistingFloorZone in 'full-plank' mode snaps X to 320 and Y to 1200 on P5
+  const efFull = snapExistingFloorZone(
+    { x: 1510, y: 1300, w: 630, h: 1180 },
+    p5,
+    solP5,
+    'full-plank'
+  );
+  assert.equal((efFull.x - solP5.boardStartX) % 320, 0);
+  assert.equal(efFull.w % 320, 0);
+  assert.equal((efFull.y - solP5.boardStartY) % 1200, 0);
+  assert.equal(efFull.h % 1200, 0);
+});

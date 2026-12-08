@@ -34,9 +34,9 @@ export class PlanRenderer2D {
     this.offsetX = 80;
     this.offsetY = 520;
     this.unit = 'mm'; // 'mm' | 'm'
-    this.tool = 'select'; // 'select' | 'draw-existing' | 'pan' | 'measure'
+    this.tool = 'select'; // 'select' | 'draw-deck' | 'draw-existing' | 'pan' | 'measure'
     this.snapEnabled = true;
-    this.snapMode = 'plank'; // 'plank' | 'joist' | 'grid50'
+    this.snapMode = 'full-plank'; // 'full-plank' | 'plank' | 'joist' | 'grid50'
     this.layers = { ...DEFAULT_LAYERS };
 
     this.project = null;
@@ -46,6 +46,8 @@ export class PlanRenderer2D {
     this.hoverHandle = null;
     this.measureState = null; // { p1, p2 }
     this.existingDraft = null; // { x1, y1, x2, y2 }
+    this.deckDraft = null; // { x1, y1, x2, y2 }
+    this.hoverSnapPoint = null; // { x, y }
     this.activeSnapGuides = null; // { x, y, xLabel, yLabel }
     this.focusReticle = null; // { x, y, until }
 
@@ -153,23 +155,27 @@ export class PlanRenderer2D {
     return `${Math.round(mm)} mm`;
   }
 
-  _snapPoint(wx, wy, bypassSnap = false, context = 'default') {
+  _snapPoint(wx, wy, bypassSnap = false, context = 'default', anchor = null, opts = {}) {
+    const widthX = this.project?.loft?.widthX || 6000;
+    const lengthY = this.project?.loft?.lengthY || 6400;
+    const isZoneCtx = context === 'existing' || context === 'deck';
+
     if (!this.snapEnabled || bypassSnap) {
       return {
-        x: Math.round(wx),
-        y: Math.round(wy),
+        x: isZoneCtx ? clamp(Math.round(wx), 0, widthX) : Math.round(wx),
+        y: isZoneCtx ? clamp(Math.round(wy), 0, lengthY) : Math.round(wy),
         snappedJoist: false,
         xLabel: null,
         yLabel: null,
       };
     }
 
-    const widthX = this.project?.loft?.widthX || 6000;
-    const lengthY = this.project?.loft?.lengthY || 6400;
     const laidW = this.solution?.boardSpec?.laidWidth || 320;
+    const boardLen = this.solution?.boardSpec?.length || 1200;
     const beamY = this.solution?.beamSpacingY || 600;
-    const originX = this.solution?.boardStartX ?? (this.solution?.deckBBox?.minX || 0);
-    const originY = this.solution?.boardStartY ?? (this.solution?.deckBBox?.minY || 0);
+    const hasDeck = opts.hasDeck !== undefined ? opts.hasDeck : (this.solution?.deckCells?.length || 0) > 0;
+    const originX = opts.fixedOriginX ?? this.solution?.boardStartX ?? (this.solution?.deckBBox?.minX || 0);
+    const originY = opts.fixedOriginY ?? this.solution?.boardStartY ?? (this.solution?.deckBBox?.minY || 0);
 
     let nearestJoistX = null;
     let nearestJoistD = Infinity;
@@ -188,8 +194,72 @@ export class PlanRenderer2D {
     let xLabel = '50mm';
     let yLabel = '50mm';
 
-    const useStructuralSnap = context === 'existing' || context === 'deck';
-    if (useStructuralSnap && this.snapMode === 'plank') {
+    const snapPhaseAxis = (val, origin, step, maxBound) => {
+      let k = Math.round((val - origin) / step);
+      let v = Math.round(origin + k * step);
+      while (v < 0 && v + step <= maxBound) v += step;
+      while (v > maxBound && v - step >= 0) v -= step;
+      return clamp(v, 0, maxBound);
+    };
+
+    if (isZoneCtx && this.snapMode === 'full-plank') {
+      if (anchor) {
+        let kX = Math.round((wx - anchor.x) / laidW);
+        let kY = Math.round((wy - anchor.y) / boardLen);
+        if (anchor.sideX === 1) kX = Math.max(1, kX);
+        else if (anchor.sideX === -1) kX = Math.min(-1, kX);
+        else if (anchor.minStep && Math.abs(wx - anchor.x) > 25 && kX === 0) kX = wx >= anchor.x ? 1 : -1;
+
+        if (anchor.sideY === 1) kY = Math.max(1, kY);
+        else if (anchor.sideY === -1) kY = Math.min(-1, kY);
+        else if (anchor.minStep && Math.abs(wy - anchor.y) > 25 && kY === 0) kY = wy >= anchor.y ? 1 : -1;
+
+        sx = Math.round(anchor.x + kX * laidW);
+        sy = Math.round(anchor.y + kY * boardLen);
+
+        const minKX = anchor.sideX === 1 ? 1 : -100;
+        const maxKX = anchor.sideX === -1 ? -1 : 100;
+        while (sx > widthX && kX > minKX) {
+          kX -= 1;
+          sx = Math.round(anchor.x + kX * laidW);
+        }
+        while (sx < 0 && kX < maxKX) {
+          kX += 1;
+          sx = Math.round(anchor.x + kX * laidW);
+        }
+
+        const minKY = anchor.sideY === 1 ? 1 : -100;
+        const maxKY = anchor.sideY === -1 ? -1 : 100;
+        while (sy > lengthY && kY > minKY) {
+          kY -= 1;
+          sy = Math.round(anchor.y + kY * boardLen);
+        }
+        while (sy < 0 && kY < maxKY) {
+          kY += 1;
+          sy = Math.round(anchor.y + kY * boardLen);
+        }
+
+        sx = clamp(sx, 0, widthX);
+        sy = clamp(sy, 0, lengthY);
+        xLabel = `${Math.abs(kX)}p W`;
+        yLabel = `${Math.abs(kY)}p L`;
+      } else if (hasDeck) {
+        sx = snapPhaseAxis(wx, originX, laidW, widthX);
+        sy = snapPhaseAxis(wy, originY, boardLen, lengthY);
+        xLabel = 'Plank seam';
+        yLabel = 'Full plank Y';
+      } else {
+        if (nearestJoistX != null) {
+          sx = clamp(Math.round(nearestJoistX), 0, widthX);
+          snappedJoist = true;
+          xLabel = 'Joist';
+        } else {
+          sx = clamp(Math.round(wx / 50) * 50, 0, widthX);
+        }
+        sy = clamp(Math.round(wy / 50) * 50, 0, lengthY);
+        yLabel = '50mm';
+      }
+    } else if (isZoneCtx && this.snapMode === 'plank') {
       const kX = Math.round((wx - originX) / laidW);
       const plankX = Math.round(originX + kX * laidW);
       if (nearestJoistX != null && nearestJoistD <= 14 && Math.abs(wx - plankX) > 18) {
@@ -203,7 +273,7 @@ export class PlanRenderer2D {
       const kY = Math.round((wy - originY) / beamY);
       sy = Math.round(originY + kY * beamY);
       yLabel = 'Beam row';
-    } else if (useStructuralSnap && this.snapMode === 'joist') {
+    } else if (isZoneCtx && this.snapMode === 'joist') {
       if (nearestJoistX != null) {
         sx = Math.round(nearestJoistX);
         snappedJoist = true;
@@ -218,7 +288,7 @@ export class PlanRenderer2D {
       xLabel = 'Joist';
     }
 
-    if (context === 'existing') {
+    if (isZoneCtx) {
       sx = clamp(sx, 0, widthX);
       sy = clamp(sy, 0, lengthY);
     }
@@ -254,6 +324,8 @@ export class PlanRenderer2D {
           id: `ef-${ef.id}-move`,
           kind: 'existingMove',
           efId: ef.id,
+          zoneW: ef.w,
+          zoneH: ef.h,
           x: ef.x + ef.w * 0.5,
           y: ef.y + ef.h * 0.5,
           label: `Move ${ef.name || 'Existing Floor'}`,
@@ -262,6 +334,10 @@ export class PlanRenderer2D {
           id: `ef-${ef.id}-bl`,
           kind: 'existingResizeBL',
           efId: ef.id,
+          anchorX: ef.x + ef.w,
+          anchorY: ef.y + ef.h,
+          sideX: -1,
+          sideY: -1,
           x: ef.x,
           y: ef.y,
           label: `Resize SW ${ef.name || 'Existing Floor'}`,
@@ -270,6 +346,10 @@ export class PlanRenderer2D {
           id: `ef-${ef.id}-tr`,
           kind: 'existingResizeTR',
           efId: ef.id,
+          anchorX: ef.x,
+          anchorY: ef.y,
+          sideX: 1,
+          sideY: 1,
           x: ef.x + ef.w,
           y: ef.y + ef.h,
           label: `Resize NE ${ef.name || 'Existing Floor'}`,
@@ -277,7 +357,7 @@ export class PlanRenderer2D {
       }
     }
 
-    // Deck zone handles (rect move + BR/TR resize, or polygon vertices)
+    // Deck zone handles (rect move + SW/NE resize, or polygon vertices)
     for (const z of p.deckZones || []) {
       if (z.enabled === false) continue;
       if (Array.isArray(z.points) && z.points.length >= 3) {
@@ -297,17 +377,35 @@ export class PlanRenderer2D {
           id: `deck-${z.id}-move`,
           kind: 'deckMove',
           zoneId: z.id,
+          zoneW: z.w,
+          zoneH: z.h,
           x: z.x + z.w * 0.5,
           y: z.y + z.h * 0.5,
           label: `Move ${z.name || 'Deck'}`,
         });
         this.handles.push({
+          id: `deck-${z.id}-bl`,
+          kind: 'deckResizeBL',
+          zoneId: z.id,
+          anchorX: z.x + z.w,
+          anchorY: z.y + z.h,
+          sideX: -1,
+          sideY: -1,
+          x: z.x,
+          y: z.y,
+          label: `Resize SW ${z.name || 'Deck'}`,
+        });
+        this.handles.push({
           id: `deck-${z.id}-resize`,
           kind: 'deckResize',
           zoneId: z.id,
+          anchorX: z.x,
+          anchorY: z.y,
+          sideX: 1,
+          sideY: 1,
           x: z.x + z.w,
           y: z.y + z.h,
-          label: `Resize ${z.name || 'Deck'}`,
+          label: `Resize NE ${z.name || 'Deck'}`,
         });
       }
     }
@@ -441,6 +539,19 @@ export class PlanRenderer2D {
         return;
       }
 
+      if (this.tool === 'draw-deck' && ev.button === 0) {
+        const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'deck');
+        this.deckDraft = { x1: snapped.x, y1: snapped.y, x2: snapped.x, y2: snapped.y };
+        this.hoverSnapPoint = { x: snapped.x, y: snapped.y };
+        this.dragState = { type: 'draw-deck' };
+        this.activeSnapGuides =
+          this.snapEnabled && !ev.shiftKey
+            ? { x: snapped.x, y: snapped.y, xLabel: snapped.xLabel, yLabel: snapped.yLabel }
+            : null;
+        this.render();
+        return;
+      }
+
       if (this.tool === 'draw-existing' && ev.button === 0) {
         const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'existing');
         this.existingDraft = { x1: snapped.x, y1: snapped.y, x2: snapped.x, y2: snapped.y };
@@ -468,6 +579,14 @@ export class PlanRenderer2D {
 
       const hit = this._hitHandle(pos.x, pos.y);
       if (hit) {
+        let hasOtherDecks = (this.solution?.deckCells?.length || 0) > 0;
+        if (hit.kind === 'deckMove' || hit.kind === 'deckResize' || hit.kind === 'deckResizeBL') {
+          const others = (this.project?.deckZones || []).filter(
+            (dz) =>
+              dz.enabled !== false && !dz.isCutout && dz.mode !== 'cutout' && dz.id !== hit.zoneId
+          );
+          hasOtherDecks = others.length > 0;
+        }
         this.dragState = {
           type: 'handle',
           handle: hit,
@@ -475,6 +594,15 @@ export class PlanRenderer2D {
           startWY: world.y,
           origX: hit.x,
           origY: hit.y,
+          origAnchor:
+            hit.anchorX != null
+              ? { x: hit.anchorX, y: hit.anchorY, sideX: hit.sideX, sideY: hit.sideY }
+              : null,
+          zoneW: hit.zoneW ?? null,
+          zoneH: hit.zoneH ?? null,
+          hasOtherDecks,
+          fixedOriginX: this.solution?.boardStartX ?? (this.solution?.deckBBox?.minX || 0),
+          fixedOriginY: this.solution?.boardStartY ?? (this.solution?.deckBBox?.minY || 0),
         };
         this.callbacks.onDragStart?.();
       } else {
@@ -505,6 +633,31 @@ export class PlanRenderer2D {
         });
       }
 
+      if (this.tool === 'draw-deck' && !this.dragState) {
+        const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'deck');
+        this.hoverSnapPoint = { x: snapped.x, y: snapped.y };
+        this.activeSnapGuides =
+          this.snapEnabled && !ev.shiftKey
+            ? { x: snapped.x, y: snapped.y, xLabel: snapped.xLabel, yLabel: snapped.yLabel }
+            : null;
+        this.canvas.style.cursor = 'crosshair';
+        this.render();
+        return;
+      }
+
+      if (this.dragState?.type === 'draw-deck' && this.deckDraft) {
+        const anchor = { x: this.deckDraft.x1, y: this.deckDraft.y1, minStep: true };
+        const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'deck', anchor);
+        this.deckDraft.x2 = snapped.x;
+        this.deckDraft.y2 = snapped.y;
+        this.activeSnapGuides =
+          this.snapEnabled && !ev.shiftKey
+            ? { x: snapped.x, y: snapped.y, xLabel: snapped.xLabel, yLabel: snapped.yLabel }
+            : null;
+        this.render();
+        return;
+      }
+
       if (this.tool === 'draw-existing' && !this.dragState) {
         const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'existing');
         this.activeSnapGuides =
@@ -517,7 +670,8 @@ export class PlanRenderer2D {
       }
 
       if (this.dragState?.type === 'draw-existing' && this.existingDraft) {
-        const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'existing');
+        const anchor = { x: this.existingDraft.x1, y: this.existingDraft.y1, minStep: true };
+        const snapped = this._snapPoint(world.x, world.y, ev.shiftKey, 'existing', anchor);
         this.existingDraft.x2 = snapped.x;
         this.existingDraft.y2 = snapped.y;
         this.activeSnapGuides =
@@ -561,11 +715,64 @@ export class PlanRenderer2D {
           : hKind.startsWith('deck')
             ? 'deck'
             : 'default';
+
+        if ((hKind === 'deckMove' || hKind === 'existingMove') && this.dragState.zoneW != null) {
+          const zw = this.dragState.zoneW;
+          const zh = this.dragState.zoneH;
+          const blRawX = this.dragState.origX - zw * 0.5 + dx;
+          const blRawY = this.dragState.origY - zh * 0.5 + dy;
+          const snapOpts =
+            hKind === 'deckMove'
+              ? {
+                  hasDeck: this.dragState.hasOtherDecks,
+                  fixedOriginX: this.dragState.fixedOriginX,
+                  fixedOriginY: this.dragState.fixedOriginY,
+                }
+              : {
+                  fixedOriginX: this.dragState.fixedOriginX,
+                  fixedOriginY: this.dragState.fixedOriginY,
+                };
+          const blSnap = this._snapPoint(blRawX, blRawY, ev.shiftKey, ctxKind, null, snapOpts);
+          const widthX = this.project?.loft?.widthX || 6000;
+          const lengthY = this.project?.loft?.lengthY || 6400;
+          const laidW = this.solution?.boardSpec?.laidWidth || 320;
+          const boardLen = this.solution?.boardSpec?.length || 1200;
+          const stepXMove = this.snapMode === 'full-plank' && this.dragState.hasOtherDecks ? laidW : 50;
+          const stepYMove = this.snapMode === 'full-plank' && this.dragState.hasOtherDecks ? boardLen : 50;
+          let blX = blSnap.x;
+          let blY = blSnap.y;
+          while (blX + zw > widthX && blX - stepXMove >= 0) blX -= stepXMove;
+          while (blY + zh > lengthY && blY - stepYMove >= 0) blY -= stepYMove;
+          blX = clamp(blX, 0, Math.max(0, widthX - zw));
+          blY = clamp(blY, 0, Math.max(0, lengthY - zh));
+          this.activeSnapGuides =
+            this.snapEnabled && !ev.shiftKey
+              ? { x: blX, y: blY, xLabel: blSnap.xLabel, yLabel: blSnap.yLabel }
+              : null;
+          this.callbacks.onHandleDrag?.(this.dragState.handle, blX + zw * 0.5, blY + zh * 0.5);
+          return;
+        }
+
+        const snapOpts = hKind.startsWith('deck')
+          ? {
+              hasDeck: this.dragState.hasOtherDecks,
+              fixedOriginX: this.dragState.fixedOriginX,
+              fixedOriginY: this.dragState.fixedOriginY,
+            }
+          : ctxKind === 'existing'
+            ? {
+                fixedOriginX: this.dragState.fixedOriginX,
+                fixedOriginY: this.dragState.fixedOriginY,
+              }
+            : {};
+
         const target = this._snapPoint(
           this.dragState.origX + dx,
           this.dragState.origY + dy,
           ev.shiftKey,
-          ctxKind
+          ctxKind,
+          this.dragState.origAnchor,
+          snapOpts
         );
         this.activeSnapGuides =
           this.snapEnabled && !ev.shiftKey && (ctxKind === 'existing' || ctxKind === 'deck')
@@ -576,7 +783,25 @@ export class PlanRenderer2D {
     });
 
     this.canvas.addEventListener('pointerup', (ev) => {
-      if (this.dragState?.type === 'draw-existing' && this.existingDraft) {
+      if (this.dragState?.type === 'draw-deck' && this.deckDraft) {
+        const x = Math.min(this.deckDraft.x1, this.deckDraft.x2);
+        const y = Math.min(this.deckDraft.y1, this.deckDraft.y2);
+        const w = Math.abs(this.deckDraft.x2 - this.deckDraft.x1);
+        const h = Math.abs(this.deckDraft.y2 - this.deckDraft.y1);
+        this.deckDraft = null;
+        this.activeSnapGuides = null;
+        this.dragState = null;
+        if (w >= 100 && h >= 100) {
+          this.callbacks.onDrawDeckZone?.({
+            x: Math.round(x),
+            y: Math.round(y),
+            w: Math.round(w),
+            h: Math.round(h),
+          });
+        } else {
+          this.render();
+        }
+      } else if (this.dragState?.type === 'draw-existing' && this.existingDraft) {
         const x = Math.min(this.existingDraft.x1, this.existingDraft.x2);
         const y = Math.min(this.existingDraft.y1, this.existingDraft.y2);
         const w = Math.abs(this.existingDraft.x2 - this.existingDraft.x1);
@@ -609,8 +834,9 @@ export class PlanRenderer2D {
     });
 
     this.canvas.addEventListener('pointerleave', () => {
-      if (!this.dragState && this.activeSnapGuides) {
+      if (!this.dragState && (this.activeSnapGuides || this.hoverSnapPoint)) {
         this.activeSnapGuides = null;
+        this.hoverSnapPoint = null;
         this.render();
       }
     });
@@ -762,6 +988,34 @@ export class PlanRenderer2D {
     // 18b. Draw-Existing Rectangle Rubber-Band Preview
     if (this.existingDraft) {
       this._drawExistingDraft(ctx, this.existingDraft, sol);
+    }
+
+    // 18c. Draw-Deck Hover 1-Plank Ghost & Rubber-Band Preview with Full-Plank Grid
+    if (
+      this.tool === 'draw-deck' &&
+      !this.deckDraft &&
+      this.hoverSnapPoint &&
+      this.snapEnabled &&
+      this.snapMode === 'full-plank'
+    ) {
+      const laidW = sol?.boardSpec?.laidWidth || 320;
+      const boardLen = sol?.boardSpec?.length || 1200;
+      const gx = clamp(this.hoverSnapPoint.x, 0, Math.max(0, widthX - laidW));
+      const gy = clamp(this.hoverSnapPoint.y, 0, Math.max(0, lengthY - boardLen));
+      const tl = this.worldToScreen(gx, Math.min(lengthY, gy + boardLen));
+      const br = this.worldToScreen(Math.min(widthX, gx + laidW), gy);
+      ctx.save();
+      ctx.fillStyle = 'rgba(29, 78, 216, 0.10)';
+      ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.strokeStyle = 'rgba(29, 78, 216, 0.25)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.restore();
+    }
+
+    if (this.deckDraft) {
+      this._drawDeckDraft(ctx, this.deckDraft, sol);
     }
 
     // 19. Diagnostic Focus Pulse Reticle
@@ -1765,6 +2019,70 @@ export class PlanRenderer2D {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
     ctx.fillRect(mx - tw * 0.5, my - 10, tw, 20);
     ctx.fillStyle = '#fef3c7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my);
+    ctx.restore();
+  }
+
+  _drawDeckDraft(ctx, draft, sol) {
+    const x = Math.min(draft.x1, draft.x2);
+    const y = Math.min(draft.y1, draft.y2);
+    const w = Math.abs(draft.x2 - draft.x1);
+    const h = Math.abs(draft.y2 - draft.y1);
+    const tl = this.worldToScreen(x, y + h);
+    const br = this.worldToScreen(x + w, y);
+    const rw = br.x - tl.x;
+    const rh = br.y - tl.y;
+
+    const laidW = sol?.boardSpec?.laidWidth || 320;
+    const boardLen = sol?.boardSpec?.length || 1200;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.12)';
+    ctx.fillRect(tl.x, tl.y, rw, rh);
+
+    // Draw individual full-plank tiles inside draft rectangle
+    if (w > 10 && h > 10) {
+      for (let px = x; px < x + w - 0.5; px += laidW) {
+        const pw = Math.min(laidW, x + w - px);
+        for (let py = y; py < y + h - 0.5; py += boardLen) {
+          const ph = Math.min(boardLen, y + h - py);
+          const ptl = this.worldToScreen(px, py + ph);
+          const pbr = this.worldToScreen(px + pw, py);
+          const isFull = pw >= laidW - 1 && ph >= boardLen - 1;
+          ctx.fillStyle = isFull ? 'rgba(219, 234, 254, 0.35)' : 'rgba(251, 191, 36, 0.28)';
+          ctx.fillRect(ptl.x, ptl.y, pbr.x - ptl.x, pbr.y - ptl.y);
+          ctx.strokeStyle = isFull ? 'rgba(29, 78, 216, 0.45)' : 'rgba(180, 83, 9, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([]);
+          ctx.strokeRect(ptl.x, ptl.y, pbr.x - ptl.x, pbr.y - ptl.y);
+        }
+      }
+    }
+
+    ctx.strokeStyle = '#1d4ed8';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([7, 4]);
+    ctx.strokeRect(tl.x, tl.y, rw, rh);
+    ctx.setLineDash([]);
+
+    const nW = Math.round(w / laidW);
+    const nL = Math.round(h / boardLen);
+    const isExactFull =
+      nW >= 1 && nL >= 1 && Math.abs(w - nW * laidW) < 2 && Math.abs(h - nL * boardLen) < 2;
+    const areaM2 = (w * h) / 1e6;
+    const label = isExactFull
+      ? `${nW} × ${nL} full planks (${nW * nL} pcs) • ${this.fmtLen(w)} × ${this.fmtLen(h)} (${areaM2.toFixed(2)} m²)`
+      : `${this.fmtLen(w)} × ${this.fmtLen(h)} (${areaM2.toFixed(2)} m²) • ${(w / laidW).toFixed(1)}p W × ${(h / boardLen).toFixed(1)}p L`;
+
+    const mx = tl.x + rw * 0.5;
+    const my = tl.y + rh * 0.5;
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    const tw = ctx.measureText(label).width + 12;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(mx - tw * 0.5, my - 10, tw, 20);
+    ctx.fillStyle = '#dbeafe';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, mx, my);

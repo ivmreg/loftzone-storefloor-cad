@@ -3,7 +3,7 @@
  * Zero DOM dependencies — runs identically in browser ES modules and Node.js.
  */
 
-import { mergeConfig } from './config.js';
+import { DEFAULT_CONFIG, mergeConfig } from './config.js';
 import {
   EPS,
   clamp,
@@ -1911,8 +1911,8 @@ export function solveProject(project, configOverrides = {}) {
 }
 
 /**
- * Snaps an existing flooring rectangle to either sound joists + beam rows ('joist')
- * or laid plank seams + beam rows ('plank').
+ * Snaps an existing flooring rectangle to sound joists + beam rows ('joist'),
+ * laid plank seams + beam rows ('plank'), or full plank widths & lengths ('full-plank').
  */
 export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
   if (!zone) return zone;
@@ -1920,13 +1920,16 @@ export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
   const widthX = Number(loft.widthX) || 6000;
   const lengthY = Number(loft.lengthY) || 6400;
   const beamSpacingY = solution?.beamSpacingY || 600;
+  const boardLen = solution?.boardSpec?.length || 1200;
   const laidWidth = solution?.boardSpec?.laidWidth || 320;
+  const stepY = mode === 'full-plank' ? boardLen : beamSpacingY;
   const boardStartX = solution?.boardStartX ?? (solution?.deckBBox?.minX || 0);
   const boardStartY = solution?.boardStartY ?? (solution?.deckBBox?.minY || 0);
   const joists = (solution?.joists || []).filter((j) => j.isSound);
 
+  const isPlankX = mode === 'plank' || mode === 'full-plank';
   const snapXCoord = (val) => {
-    if (mode === 'plank') {
+    if (isPlankX) {
       const k = Math.round((val - boardStartX) / laidWidth);
       return clamp(Math.round(boardStartX + k * laidWidth), 0, widthX);
     }
@@ -1946,15 +1949,20 @@ export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
   };
 
   const snapYCoord = (val) => {
-    const k = Math.round((val - boardStartY) / beamSpacingY);
-    return clamp(Math.round(boardStartY + k * beamSpacingY), 0, lengthY);
+    const k = Math.round((val - boardStartY) / stepY);
+    return clamp(Math.round(boardStartY + k * stepY), 0, lengthY);
   };
 
-  const x1 = snapXCoord(zone.x);
+  let x1 = snapXCoord(zone.x);
   let x2 = snapXCoord(zone.x + zone.w);
   if (x2 <= x1 + 50) {
-    if (mode === 'plank') {
-      x2 = clamp(x1 + laidWidth, 0, widthX);
+    if (isPlankX) {
+      if (x1 + laidWidth <= widthX) {
+        x2 = x1 + laidWidth;
+      } else {
+        x1 = clamp(x1 - laidWidth, 0, Math.max(0, widthX - laidWidth));
+        x2 = clamp(x1 + laidWidth, 0, widthX);
+      }
     } else if (joists.length > 0) {
       const nextJ = joists.find((j) => j.x > x1 + 50);
       x2 = nextJ ? nextJ.x : clamp(x1 + (project?.joists?.spacing || 600), 0, widthX);
@@ -1963,10 +1971,15 @@ export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
     }
   }
 
-  const y1 = snapYCoord(zone.y);
+  let y1 = snapYCoord(zone.y);
   let y2 = snapYCoord(zone.y + zone.h);
   if (y2 <= y1 + 50) {
-    y2 = clamp(y1 + beamSpacingY, 0, lengthY);
+    if (y1 + stepY <= lengthY) {
+      y2 = y1 + stepY;
+    } else {
+      y1 = clamp(y1 - stepY, 0, Math.max(0, lengthY - stepY));
+      y2 = clamp(y1 + stepY, 0, lengthY);
+    }
   }
 
   return {
@@ -1977,42 +1990,184 @@ export function snapExistingFloorZone(zone, project, solution, mode = 'joist') {
   };
 }
 
+function snapCoordToPhase(val, origin, step, maxStart) {
+  let k = Math.round((val - origin) / step);
+  let v = Math.round(origin + k * step);
+  while (v < 0 && v + step <= maxStart) v += step;
+  while (v > maxStart && v - step >= 0) v -= step;
+  if (v < 0 || v > maxStart) {
+    return clamp(Math.round(val / 50) * 50, 0, maxStart);
+  }
+  return v;
+}
+
 /**
- * Snaps a rectangular deck zone to an enclosing joist origin + whole multiples
- * of plank width (X) and beam/half-board module (Y) so zero thin rip strips arise.
+ * Snaps a rectangular deck zone to an enclosing joist or existing board-grid origin +
+ * whole multiples of plank width (X) and full plank length (Y, or half-board beamSpacingY if fullLength=false).
  */
-export function snapDeckZoneToPlanks(zone, project, solution) {
+export function snapDeckZoneToPlanks(zone, project, solution, options = {}) {
   if (!zone || Array.isArray(zone.points)) return zone;
+  const { fullLength = true } = options;
   const loft = project?.loft || {};
   const widthX = Number(loft.widthX) || 6000;
   const lengthY = Number(loft.lengthY) || 6400;
   const laidWidth = solution?.boardSpec?.laidWidth || 320;
   const beamSpacingY = solution?.beamSpacingY || 600;
+  const boardLen = solution?.boardSpec?.length || 1200;
+  const stepY = fullLength ? boardLen : beamSpacingY;
   const joists = (solution?.joists || []).filter((j) => j.isSound);
 
-  let sx = Math.round(zone.x / 50) * 50;
-  if (joists.length > 0) {
-    let bestJ = joists[0].x;
-    let bestD = Math.abs(zone.x - bestJ);
-    for (const j of joists) {
-      const d = Math.abs(zone.x - j.x);
-      if (d < bestD) {
-        bestD = d;
-        bestJ = j.x;
+  const otherDecks = (project?.deckZones || []).filter(
+    (dz) => dz.enabled !== false && !dz.isCutout && dz.mode !== 'cutout' && dz.id !== zone.id
+  );
+
+  let sx;
+  let sy;
+  if (otherDecks.length > 0 && solution) {
+    const originX = solution.boardStartX ?? (solution.deckBBox?.minX || 0);
+    const originY = solution.boardStartY ?? (solution.deckBBox?.minY || 0);
+    sx = snapCoordToPhase(zone.x, originX, laidWidth, Math.max(0, widthX - laidWidth));
+    sy = snapCoordToPhase(zone.y, originY, stepY, Math.max(0, lengthY - stepY));
+  } else {
+    sx = Math.round(zone.x / 50) * 50;
+    if (joists.length > 0) {
+      let bestJ = joists[0].x;
+      let bestD = Math.abs(zone.x - bestJ);
+      for (const j of joists) {
+        const d = Math.abs(zone.x - j.x);
+        if (d < bestD) {
+          bestD = d;
+          bestJ = j.x;
+        }
       }
+      sx = bestJ;
     }
-    sx = bestJ;
+    sx = clamp(Math.round(sx), 0, Math.max(0, widthX - laidWidth));
+    sy = clamp(Math.round(zone.y / 50) * 50, 0, Math.max(0, lengthY - stepY));
   }
-  sx = clamp(Math.round(sx), 0, Math.max(0, widthX - laidWidth));
-  const sy = clamp(Math.round(zone.y / 50) * 50, 0, Math.max(0, lengthY - beamSpacingY));
 
   const maxPlanksW = Math.max(1, Math.floor((widthX - sx) / laidWidth)) * laidWidth;
-  const targetW = clamp(Math.max(1, Math.round(zone.w / laidWidth)) * laidWidth, laidWidth, maxPlanksW);
+  const targetW = clamp(
+    Math.max(1, Math.round(zone.w / laidWidth)) * laidWidth,
+    laidWidth,
+    maxPlanksW
+  );
 
-  const maxBeamsH = Math.max(1, Math.floor((lengthY - sy) / beamSpacingY)) * beamSpacingY;
-  const targetH = clamp(Math.max(1, Math.round(zone.h / beamSpacingY)) * beamSpacingY, beamSpacingY, maxBeamsH);
+  const maxStepsH = Math.max(1, Math.floor((lengthY - sy) / stepY)) * stepY;
+  const targetH = clamp(Math.max(1, Math.round(zone.h / stepY)) * stepY, stepY, maxStepsH);
 
   return { x: sx, y: sy, w: targetW, h: targetH };
+}
+
+/**
+ * Creates a rectangular deck zone sized to exact whole multiples of laid plank width × full plank length
+ * (`planksW × laidWidth` by `planksL × boardLength`), phase-locked to existing deck zones or sound joists.
+ */
+export function createFullPlankDeckZone(project, solution, options = {}) {
+  const { planksW = 4, planksL = 2, x = null, y = null, name = null, id = null } = options;
+  const loft = project?.loft || {};
+  const widthX = Number(loft.widthX) || 6000;
+  const lengthY = Number(loft.lengthY) || 6400;
+  const boardType = project?.system?.boardType || 'superior_p4';
+  const boardSpec =
+    solution?.boardSpec || DEFAULT_CONFIG.boards[boardType] || DEFAULT_CONFIG.boards.superior_p4;
+  const laidWidth = boardSpec.laidWidth;
+  const boardLen = boardSpec.length;
+
+  const maxCountW = Math.max(1, Math.floor(widthX / laidWidth));
+  const maxCountL = Math.max(1, Math.floor(lengthY / boardLen));
+  const countW = clamp(Math.round(Number(planksW) || 4), 1, maxCountW);
+  const countL = clamp(Math.round(Number(planksL) || 2), 1, maxCountL);
+  const w = countW * laidWidth;
+  const h = countL * boardLen;
+  const maxX = Math.max(0, widthX - w);
+  const maxY = Math.max(0, lengthY - h);
+
+  const existingDecks = (project?.deckZones || []).filter(
+    (dz) => dz.enabled !== false && !dz.isCutout && dz.mode !== 'cutout'
+  );
+  const resolvedJoists = solution?.joists || buildJoists(project, mergeConfig()).joists;
+  const joists = resolvedJoists.filter((j) => j.isSound);
+
+  const pickSoundJoist = (targetX) => {
+    const valid = joists.filter((j) => j.x >= 0 && j.x <= maxX + 1);
+    const pool = valid.length > 0 ? valid : joists;
+    if (pool.length === 0) return clamp(Math.round(targetX / 50) * 50, 0, maxX);
+    let best = pool[0].x;
+    let bestD = Math.abs(targetX - best);
+    for (const j of pool) {
+      const d = Math.abs(targetX - j.x);
+      if (d < bestD) {
+        bestD = d;
+        best = j.x;
+      }
+    }
+    return clamp(Math.round(best), 0, maxX);
+  };
+
+  let sx;
+  let sy;
+  if (x != null && y != null) {
+    if (existingDecks.length > 0 && solution) {
+      const originX = solution.boardStartX ?? (solution.deckBBox?.minX || 0);
+      const originY = solution.boardStartY ?? (solution.deckBBox?.minY || 0);
+      sx = snapCoordToPhase(x, originX, laidWidth, maxX);
+      sy = snapCoordToPhase(y, originY, boardLen, maxY);
+    } else {
+      sx = pickSoundJoist(x);
+      sy = clamp(Math.round(y / 50) * 50, 0, maxY);
+    }
+  } else if (existingDecks.length > 0 && solution?.deckBBox?.w > 0) {
+    const bb = solution.deckBBox;
+    const originX = solution.boardStartX ?? bb.minX;
+    const originY = solution.boardStartY ?? bb.minY;
+    const rightX = originX + Math.ceil((bb.maxX - originX) / laidWidth) * laidWidth;
+    const topY = originY + Math.ceil((bb.maxY - originY) / boardLen) * boardLen;
+
+    const candidates = [
+      { x: rightX, y: originY },
+      { x: originX, y: originY - h },
+      { x: originX, y: topY },
+      { x: originX - w, y: originY },
+    ];
+
+    const overlapsExisting = (cx, cy) =>
+      existingDecks.some((dz) => {
+        if (Array.isArray(dz.points)) return false;
+        return rectIntersectsRect({ x: cx, y: cy, w, h }, dz, -1);
+      });
+
+    const chosen = candidates.find(
+      (c) =>
+        c.x >= -0.5 &&
+        c.x <= maxX + 0.5 &&
+        c.y >= -0.5 &&
+        c.y <= maxY + 0.5 &&
+        !overlapsExisting(c.x, c.y)
+    );
+
+    if (chosen) {
+      sx = clamp(Math.round(chosen.x), 0, maxX);
+      sy = clamp(Math.round(chosen.y), 0, maxY);
+    } else {
+      sx = snapCoordToPhase((widthX - w) * 0.5, originX, laidWidth, maxX);
+      sy = snapCoordToPhase((lengthY - h) * 0.5, originY, boardLen, maxY);
+    }
+  } else {
+    sx = pickSoundJoist((widthX - w) * 0.5);
+    sy = clamp(Math.round(((lengthY - h) * 0.5) / 50) * 50, 0, maxY);
+  }
+
+  return {
+    id: id || `deck-${Date.now()}`,
+    name: name || `Deck ${(project?.deckZones?.length || 0) + 1}`,
+    type: 'rect',
+    x: Math.round(sx),
+    y: Math.round(sy),
+    w: Math.round(w),
+    h: Math.round(h),
+    enabled: true,
+  };
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   suggestOptimalBoardOffsetX,
   snapExistingFloorZone,
   snapDeckZoneToPlanks,
+  createFullPlankDeckZone,
 } from './solver.js';
 import { computeBOM } from './bom.js';
 import { cloneProject, getPreset, MY_REAL_LOFT, MY_LOFT_STARTER, sanitizeProject } from './presets.js';
@@ -25,6 +26,8 @@ class LoftCADApp {
     this.project = this._loadSaved() || cloneProject(MY_REAL_LOFT);
     this.unit = 'mm'; // 'mm' | 'm'
     this.viewMode = 'split'; // 'split' | 'plan' | 'section' | 'iso'
+    this.quickPlanksW = 4;
+    this.quickPlanksL = 2;
     this.undoStack = [];
     this.redoStack = [];
     this.solution = null;
@@ -107,6 +110,21 @@ class LoftCADApp {
         }
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       },
+      onDrawDeckZone: (rect) => {
+        this._pushUndo();
+        if (!this.project.deckZones) this.project.deckZones = [];
+        this.project.deckZones.push({
+          id: `deck-${Date.now()}`,
+          name: `Deck ${this.project.deckZones.length + 1}`,
+          type: 'rect',
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+          enabled: true,
+        });
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      },
       onDrawExistingFloor: (rect) => {
         this._pushUndo();
         if (!this.project.existingFloorZones) this.project.existingFloorZones = [];
@@ -164,6 +182,18 @@ class LoftCADApp {
       if (z) {
         z.x = Math.round(tx - z.w * 0.5);
         z.y = Math.round(ty - z.h * 0.5);
+      }
+    } else if (handle.kind === 'deckResizeBL') {
+      const z = p.deckZones.find((item) => item.id === handle.zoneId);
+      if (z) {
+        const right = z.x + z.w;
+        const top = z.y + z.h;
+        const nx = Math.max(0, Math.min(right - 300, Math.round(tx)));
+        const ny = Math.max(0, Math.min(top - 300, Math.round(ty)));
+        z.x = nx;
+        z.y = ny;
+        z.w = Math.max(300, right - nx);
+        z.h = Math.max(300, top - ny);
       }
     } else if (handle.kind === 'deckResize') {
       const z = p.deckZones.find((item) => item.id === handle.zoneId);
@@ -305,8 +335,41 @@ class LoftCADApp {
     });
   }
 
+  _syncDrawBanner() {
+    const banner = document.getElementById('drawModeBanner');
+    const textEl = document.getElementById('drawModeText');
+    if (!banner) return;
+    const tool = this.renderer2d.tool;
+    const isDeck = tool === 'draw-deck';
+    const isExisting = tool === 'draw-existing';
+    banner.classList.toggle('hidden', !isDeck && !isExisting);
+    banner.classList.toggle('deck-mode', isDeck);
+    if (!textEl) return;
+
+    const snapEnabled = this.renderer2d.snapEnabled;
+    const snapMode = this.renderer2d.snapMode;
+    const snapDesc = !snapEnabled
+      ? 'Snap OFF (freehand)'
+      : snapMode === 'full-plank'
+        ? 'Full Planks W × L'
+        : snapMode === 'plank'
+          ? 'Planks & Half-Beams'
+          : snapMode === 'joist'
+            ? 'Joists & Beams'
+            : '50 mm Grid';
+
+    if (isDeck) {
+      textEl.textContent = `Draw Loft Coverage: click & drag a rectangle (${snapDesc} • Shift = freehand • Esc = done)`;
+    } else if (isExisting) {
+      textEl.textContent = `Draw Existing Floor: click & drag a rectangle (${snapDesc} • Shift = freehand • Esc = done)`;
+    }
+  }
+
   setPlanTool(toolName) {
-    if (toolName === 'draw-existing' && (this.viewMode === 'section' || this.viewMode === 'iso')) {
+    if (
+      (toolName === 'draw-existing' || toolName === 'draw-deck') &&
+      (this.viewMode === 'section' || this.viewMode === 'iso')
+    ) {
       this.setViewMode('split');
     }
     document.querySelectorAll('[data-tool]').forEach((b) => {
@@ -316,9 +379,9 @@ class LoftCADApp {
     if (sideDrawBtn) {
       sideDrawBtn.classList.toggle('active', toolName === 'draw-existing');
     }
-    const banner = document.getElementById('drawModeBanner');
-    if (banner) {
-      banner.classList.toggle('hidden', toolName !== 'draw-existing');
+    const sideDeckBtn = document.getElementById('btnDrawDeck');
+    if (sideDeckBtn) {
+      sideDeckBtn.classList.toggle('active', toolName === 'draw-deck');
     }
     this.renderer2d.tool = toolName;
     if (toolName !== 'measure') {
@@ -326,8 +389,15 @@ class LoftCADApp {
     }
     if (toolName !== 'draw-existing') {
       this.renderer2d.existingDraft = null;
+    }
+    if (toolName !== 'draw-deck') {
+      this.renderer2d.deckDraft = null;
+      this.renderer2d.hoverSnapPoint = null;
+    }
+    if (toolName !== 'draw-existing' && toolName !== 'draw-deck') {
       this.renderer2d.activeSnapGuides = null;
     }
+    this._syncDrawBanner();
     this.renderer2d.render();
   }
 
@@ -353,14 +423,16 @@ class LoftCADApp {
     document.getElementById('chkSnap').addEventListener('change', (ev) => {
       this.renderer2d.snapEnabled = ev.target.checked;
       if (!ev.target.checked) this.renderer2d.activeSnapGuides = null;
+      this._syncDrawBanner();
       this.renderer2d.render();
     });
 
     const selSnapMode = document.getElementById('selSnapMode');
     if (selSnapMode) {
-      this.renderer2d.snapMode = selSnapMode.value || 'plank';
+      this.renderer2d.snapMode = selSnapMode.value || 'full-plank';
       selSnapMode.addEventListener('change', (ev) => {
         this.renderer2d.snapMode = ev.target.value;
+        this._syncDrawBanner();
         this.renderer2d.render();
       });
     }
@@ -369,13 +441,23 @@ class LoftCADApp {
       const tag = ev.target?.tagName || '';
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (ev.key === 'Escape') {
+        if (this.renderer2d.deckDraft) {
+          this.renderer2d.deckDraft = null;
+          this.renderer2d.dragState = null;
+          this.renderer2d.render();
+          return;
+        }
         if (this.renderer2d.existingDraft) {
           this.renderer2d.existingDraft = null;
           this.renderer2d.dragState = null;
           this.renderer2d.render();
           return;
         }
-        if (this.renderer2d.tool === 'draw-existing' || this.renderer2d.tool === 'measure') {
+        if (
+          this.renderer2d.tool === 'draw-deck' ||
+          this.renderer2d.tool === 'draw-existing' ||
+          this.renderer2d.tool === 'measure'
+        ) {
           this.setPlanTool('select');
           return;
         }
@@ -797,6 +879,13 @@ class LoftCADApp {
       .map((r) => `<option value="${r.rowId}">${r.rowId} (Y=${Math.round(r.y)} mm)</option>`)
       .join('');
 
+    const boardSpec =
+      this.solution?.boardSpec ||
+      DEFAULT_CONFIG.boards[sys.boardType] ||
+      DEFAULT_CONFIG.boards.superior_p4;
+    const laidW = boardSpec.laidWidth;
+    const boardLen = boardSpec.length;
+
     pane.innerHTML = `
       <div class="section-group">
         <div class="section-header"><span>StoreFloor Hardware &amp; Boards</span></div>
@@ -895,20 +984,40 @@ class LoftCADApp {
         <div class="section-header">
           <span>Deck Zones &amp; Cutouts</span>
           <div style="display:flex;gap:4px;">
-            <button class="btn btn-sm" id="btnAddDeckRect">+Rect</button>
+            <button class="btn btn-sm btn-deck ${this.renderer2d.tool === 'draw-deck' ? 'active' : ''}" id="btnDrawDeck" title="Click and drag on 2D Plan to draw loft coverage snapped to Full Planks (W × L)">Draw Deck</button>
             <button class="btn btn-sm" id="btnAddDeckL">+L</button>
             <button class="btn btn-sm" id="btnAddCutout">+Cutout</button>
           </div>
         </div>
         <div class="section-body">
+          <div class="full-plank-placer">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:11px;color:#1e3a8a;">Place Full Planks (W × L):</strong>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <input id="inpPlacePlanksW" type="number" min="1" max="30" step="1" value="${this.quickPlanksW}" class="input-compact" style="width:46px;height:24px;" title="Full planks width (along X)" />
+                <span class="hint-text">×</span>
+                <input id="inpPlacePlanksL" type="number" min="1" max="20" step="1" value="${this.quickPlanksL}" class="input-compact" style="width:46px;height:24px;" title="Full planks length (along Y)" />
+                <button class="btn btn-sm btn-primary" id="btnPlaceFullPlanks" style="height:24px;">+ Place</button>
+              </div>
+            </div>
+            <div id="placePlanksPreview" class="hint-text mono"></div>
+          </div>
           ${(p.deckZones || [])
-            .map(
-              (z, idx) => `
+            .map((z, idx) => {
+              const resolvedZ =
+                (this.solution?.resolvedDeckZones || []).find((rz) => rz.id === z.id) || z;
+              const ratioW = (z.w || 0) / laidW;
+              const ratioL = (resolvedZ.h || 0) / boardLen;
+              const isExactW = Math.abs(ratioW - Math.round(ratioW)) * laidW < 2;
+              const isExactL = Math.abs(ratioL - Math.round(ratioL)) * boardLen < 2;
+              const dispW = isExactW ? Math.round(ratioW) : Number(ratioW.toFixed(1));
+              const dispL = isExactL ? Math.round(ratioL) : Number(ratioL.toFixed(1));
+              return `
             <div class="item-card">
               <div class="item-card-head">
                 <label class="check-label"><input type="checkbox" data-dz-en="${idx}" ${z.enabled !== false ? 'checked' : ''} /> ${z.isCutout ? 'Cutout: ' : ''}${z.name || z.id}</label>
                 <div style="display:flex;gap:3px;">
-                  ${!Array.isArray(z.points) && !z.isCutout ? `<button class="btn btn-sm" data-dz-snap="${idx}" title="Snap rectangle to whole plank widths &amp; beam rows">Snap</button>` : ''}
+                  ${!Array.isArray(z.points) && !z.isCutout ? `<button class="btn btn-sm" data-dz-snap="${idx}" title="Snap origin &amp; size to exact full planks width × full planks length">Snap Full</button>` : ''}
                   <button class="btn btn-sm btn-danger" data-dz-del="${idx}">×</button>
                 </div>
               </div>
@@ -920,10 +1029,17 @@ class LoftCADApp {
                       <div class="field"><label>${this._uLabel('Y')}</label><input type="number" step="${step}" value="${this._uVal(z.y)}" data-dz="${idx}:y" /></div>
                       <div class="field"><label>${this._uLabel('W (X)')}</label><input type="number" step="${step}" value="${this._uVal(z.w)}" data-dz="${idx}:w" /></div>
                       <div class="field"><label>${this._uLabel('L (Y)')}</label><input type="number" step="${step}" value="${this._uVal(z.h)}" data-dz="${idx}:h" /></div>
-                    </div>`
+                    </div>${
+                      !z.isCutout
+                        ? `<div class="field-grid plank-row">
+                            <div class="field"><label>Planks W (${laidW}mm)${isExactW ? ' ✓' : ''}</label><input type="number" min="1" step="1" value="${dispW}" data-dz-planks="${idx}:w" /></div>
+                            <div class="field"><label>Planks L (${boardLen}mm)${isExactL ? ' ✓' : ''}</label><input type="number" min="1" step="1" value="${dispL}" data-dz-planks="${idx}:h" /></div>
+                          </div>`
+                        : ''
+                    }`
               }
-            </div>`
-            )
+            </div>`;
+            })
             .join('')}
 
           <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
@@ -1066,18 +1182,45 @@ class LoftCADApp {
       });
     }
 
-    document.getElementById('btnAddDeckRect').addEventListener('click', () => {
+    document.getElementById('btnDrawDeck').addEventListener('click', () => {
+      if (this.renderer2d.snapMode === 'grid50') {
+        this.renderer2d.snapMode = 'full-plank';
+        const selSnap = document.getElementById('selSnapMode');
+        if (selSnap) selSnap.value = 'full-plank';
+      }
+      this.setPlanTool('draw-deck');
+    });
+
+    const inpPW = document.getElementById('inpPlacePlanksW');
+    const inpPL = document.getElementById('inpPlacePlanksL');
+    const prevEl = document.getElementById('placePlanksPreview');
+    const updatePlacePreview = () => {
+      const cw = Math.max(1, Math.round(Number(inpPW?.value) || this.quickPlanksW || 1));
+      const cl = Math.max(1, Math.round(Number(inpPL?.value) || this.quickPlanksL || 1));
+      this.quickPlanksW = cw;
+      this.quickPlanksL = cl;
+      const mmW = cw * laidW;
+      const mmL = cl * boardLen;
+      const areaM2 = (mmW * mmL) / 1e6;
+      const fmt = (mm) => (this.unit === 'm' ? `${(mm / 1000).toFixed(2)} m` : `${mm} mm`);
+      if (prevEl) {
+        prevEl.textContent = `${cw} × ${cl} = ${fmt(mmW)} × ${fmt(mmL)} • ${cw * cl} full planks (${areaM2.toFixed(2)} m²)`;
+      }
+    };
+    if (inpPW && inpPL) {
+      inpPW.addEventListener('input', updatePlacePreview);
+      inpPL.addEventListener('input', updatePlacePreview);
+      updatePlacePreview();
+    }
+
+    document.getElementById('btnPlaceFullPlanks')?.addEventListener('click', () => {
       this._pushUndo();
-      p.deckZones.push({
-        id: `deck-${Date.now()}`,
-        name: `Deck ${p.deckZones.length + 1}`,
-        type: 'rect',
-        x: 600,
-        y: 600,
-        w: 2400,
-        h: 2400,
-        enabled: true,
+      if (!p.deckZones) p.deckZones = [];
+      const zone = createFullPlankDeckZone(p, this.solution, {
+        planksW: this.quickPlanksW,
+        planksL: this.quickPlanksL,
       });
+      p.deckZones.push(zone);
       this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
     });
 
@@ -1129,8 +1272,24 @@ class LoftCADApp {
         const z = p.deckZones[idx];
         if (!z) return;
         this._pushUndo();
-        const snapped = snapDeckZoneToPlanks(z, p, this.solution);
+        const snapped = snapDeckZoneToPlanks(z, p, this.solution, { fullLength: true });
         Object.assign(z, snapped);
+        this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
+      });
+    });
+    pane.querySelectorAll('[data-dz-planks]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const [idxStr, field] = el.dataset.dzPlanks.split(':');
+        const idx = Number(idxStr);
+        const z = p.deckZones[idx];
+        if (!z) return;
+        const count = Math.max(1, Math.round(Number(el.value) || 1));
+        this._pushUndo();
+        if (field === 'w') {
+          z.w = count * laidW;
+        } else {
+          z.h = count * boardLen;
+        }
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       });
     });
@@ -1150,6 +1309,13 @@ class LoftCADApp {
       });
     });
 
+    const getEfSnapMode = () =>
+      this.renderer2d.snapMode === 'full-plank'
+        ? 'full-plank'
+        : this.renderer2d.snapMode === 'plank'
+          ? 'plank'
+          : 'joist';
+
     document.getElementById('btnDrawExisting').addEventListener('click', () => {
       this.setPlanTool('draw-existing');
     });
@@ -1162,8 +1328,7 @@ class LoftCADApp {
         w: 1200,
         h: 1200,
       };
-      const mode = this.renderer2d.snapMode === 'plank' ? 'plank' : 'joist';
-      const snapped = snapExistingFloorZone(baseRect, p, this.solution, mode);
+      const snapped = snapExistingFloorZone(baseRect, p, this.solution, getEfSnapMode());
       p.existingFloorZones.push({
         id: `ef-${Date.now()}`,
         name: `Existing Floor ${p.existingFloorZones.length + 1}`,
@@ -1186,8 +1351,7 @@ class LoftCADApp {
         const ef = p.existingFloorZones[idx];
         if (!ef) return;
         this._pushUndo();
-        const mode = this.renderer2d.snapMode === 'plank' ? 'plank' : 'joist';
-        const snapped = snapExistingFloorZone(ef, p, this.solution, mode);
+        const snapped = snapExistingFloorZone(ef, p, this.solution, getEfSnapMode());
         Object.assign(ef, snapped);
         this.recomputeAndRender({ rebuildLeft: true, rebuildRight: true });
       });

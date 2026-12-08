@@ -195,6 +195,13 @@ input {
   font-weight: 600;
 }
 
+.btn-deck.active {
+  background: #dbeafe;
+  border-color: #1d4ed8;
+  color: #1e3a8a;
+  font-weight: 600;
+}
+
 .select-compact,
 .input-compact {
   height: 28px;
@@ -412,6 +419,22 @@ select:focus {
   font-size: 12px;
 }
 
+.full-plank-placer {
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plank-row {
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+
 .hint-text {
   font-size: 11px;
   color: var(--ink-muted);
@@ -552,6 +575,12 @@ select:focus {
   font-size: 11px;
   font-weight: 600;
   box-shadow: var(--shadow-sm);
+}
+
+.draw-mode-banner.deck-mode {
+  background: rgba(239, 246, 255, 0.96);
+  border-color: #2563eb;
+  color: #1e3a8a;
 }
 
 .draw-mode-banner.hidden {
